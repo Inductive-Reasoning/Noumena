@@ -45,7 +45,6 @@ json MakeCubeConfig(double mu_r) {
 			{"mesh", "unused.mesh"},
 			{"order", 3},
 			{"geometry_type", "3d"},
-			{"analysis_type", "field"},
 			{"linear_solver", "direct"}
 		}},
 		{"entity_groups", json::array({
@@ -515,7 +514,7 @@ TEST_CASE("A n x A = 0 boundary in separate pieces is projected and gauged",
 
 // A coupling column is the response to its terminal alone: a programmatic
 // source (here a uniform current) is background and stays out of L.
-TEST_CASE("3D coupling runs ignore the programmatic source",
+TEST_CASE("3D coupling scenarios ignore the programmatic source",
 		  "[solvers][magnetostatic][3d][coupling]") {
 	AnnulusSpec spec;
 	spec.conductors = { { 0.04, 0.06, 0.04, 0.06 } };

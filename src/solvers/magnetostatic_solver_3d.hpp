@@ -131,24 +131,20 @@ public:
 	}
 
 	void RunOnCurrentMesh() override {
-		const bool coupling = config.AnalysisType == AnalysisType::CouplingMatrix;
 		const int n = static_cast<int>(config.Terminals.size());
-		if (coupling) {
-			L = std::make_unique<mfem::DenseMatrix>(n, n);
-			*L = 0.0;
-		}
-		int column = 0;
-		for (const auto& [name, scenario] : BuildSolveScenarios()) {
-			auto operation = Reporter().Start("scenario '" + name + "'");
-			ImprintScenario(scenario);
-			SolveSystem();
-			if (coupling) {
-				const std::vector<double> lambda = FluxLinkages();
-				for (int row = 0; row < n; ++row) { (*L)(row, column) = lambda[row]; }
-				++column;
+		for (const SolveStep& step : PlanSolves()) {
+			auto operation = Reporter().Start(step.Label());
+			if (step.Column == 0) {
+				L = std::make_unique<mfem::DenseMatrix>(n, n);
+				*L = 0.0;
 			}
-			SaveScenario(name, scenario,
-				coupling ? scenario.Excitations.front().TerminalName : "");
+			ImprintScenario(step.Drive);
+			SolveSystem();
+			if (step.IsCoupling()) {
+				const std::vector<double> lambda = FluxLinkages();
+				for (int row = 0; row < n; ++row) { (*L)(row, step.Column) = lambda[row]; }
+			}
+			SaveScenario(step);
 		}
 	}
 
@@ -167,7 +163,7 @@ public:
 
 protected:
 	void SaveAnalysisResults() override {
-		if (config.AnalysisType != AnalysisType::CouplingMatrix) return;
+		if (!config.HasCouplingScenario()) return;
 		if (!L) {
 			Reporter().Warning("WriteCouplingMatrix: coupling matrix not computed.");
 			return;
@@ -190,14 +186,14 @@ private:
 	mfem::VectorCoefficient* boundary_value = nullptr;  // not owned
 
 	std::vector<mfem::Vector> terminal_loads;  // projected 1 A loads, terminal order
-	std::unique_ptr<mfem::DenseMatrix> L;      // inductance matrix (coupling runs)
+	std::unique_ptr<mfem::DenseMatrix> L;      // inductance matrix (coupling scenario)
 
 	// A coupling column is the response to its terminal alone: the
 	// programmatic source and tangential boundary data are background, left
-	// out as in the 2D solvers' coupling runs, or every column of L would
+	// out as in the 2D solvers' coupling columns, or every column of L would
 	// carry the same background flux linkage.
 	void ImprintScenario(const Scenario& scenario) {
-		const bool background = config.AnalysisType != AnalysisType::CouplingMatrix;
+		const bool background = scenario.AnalysisType == AnalysisType::Field;
 		*A = 0.0;
 		if (background && boundary_value) {
 			A->ProjectBdrCoefficientTangent(*boundary_value, ess_bdr);

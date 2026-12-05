@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <functional>
@@ -555,7 +556,7 @@ protected:
 
     // The fixed natural boundary load: integral(g v) over every Neumann
     // boundary (g = prescribed outward flux) and every Robin boundary (g = the
-    // Robin data value). This is boundary DATA, so coupling analyses omit it;
+    // Robin data value). This is boundary DATA, so coupling columns omit it;
     // the Robin operator term (RobinCoeff * u, v) is assembled by the solver.
     mfem::Vector AssembleNaturalBoundaryLoad() {
         mfem::LinearForm load(fespace.get());
@@ -578,32 +579,63 @@ protected:
         return mfem::Vector(load);
     }
 
-    // The ordered list of (name, scenario) solves for the active analysis, so
-    // every solver flows both analysis types through ONE imprint/solve loop:
-    //   - Field:          the prescribed scenarios, as-is.
-    //   - CouplingMatrix: one synthesized scenario per terminal that drives that
-    //                     terminal by a unit excitation (1 V or 1 A, per physics)
-    //                     while every other terminal defaults to zero. This is the
-    //                     column-by-column excitation used to assemble the coupling
-    //                     (capacitance / inductance) matrix.
-    // Terminal order follows config.Terminals (name-sorted), which the matrix
-    // assembly and WriteCouplingMatrix() also use, keeping columns aligned.
-    std::vector<std::pair<std::string, Scenario>> BuildSolveScenarios() const {
-        std::vector<std::pair<std::string, Scenario>> out;
-        if (config.AnalysisType == AnalysisType::CouplingMatrix) {
-            out.reserve(config.Terminals.size());
-            for (const auto& [term_name, term] : config.Terminals) {
-                Scenario sc;
-                sc.Excitations.push_back({ term_name, 1.0 });
-                out.push_back({ "CouplingMatrix_" + term_name, std::move(sc) });
+    // One linear solve of a run.
+    struct SolveStep {
+        std::string Name;      // the scenario's name
+        Scenario Drive;        // what to imprint
+        int Column = -1;       // coupling: the driven terminal's column; field: -1
+        std::string Terminal;  // coupling: the driven terminal; field: empty
+        bool ExportFields = true;
+
+        bool IsCoupling() const { return Column >= 0; }
+        std::string Label() const {
+            return "scenario '" + Name + "'" +
+                (IsCoupling() ? ", terminal '" + Terminal + "'" : "");
+        }
+    };
+
+    // The solves of every scenario, so each solver flows both analysis types
+    // through ONE imprint/solve loop:
+    //   - a field scenario is one solve, as prescribed;
+    //   - a coupling scenario is one solve per terminal, each driving its
+    //     terminal by a unit excitation (1 V or 1 A, per physics) while every
+    //     other terminal defaults to zero: the column-by-column excitation that
+    //     assembles the coupling (capacitance / inductance / impedance) matrix.
+    //     Its fields are exported only if the scenario asks.
+    // Scenarios keep their declared order, and a coupling scenario's columns
+    // follow config.Terminals (name-sorted), the order TerminalNames() labels
+    // the matrix rows and columns with.
+    std::vector<SolveStep> PlanSolves() const {
+        std::vector<SolveStep> solves;
+        for (const auto& [name, scenario] : config.Scenarios) {
+            if (scenario.AnalysisType == AnalysisType::Field) {
+                solves.push_back({ name, scenario });
+                continue;
+            }
+            int column = 0;
+            for (const auto& [terminal, term] : config.Terminals) {
+                Scenario drive;
+                drive.AnalysisType = AnalysisType::CouplingMatrix;
+                drive.Frequency = scenario.Frequency;
+                drive.Excitations.push_back({ terminal, 1.0 });
+                solves.push_back({ name, std::move(drive), column++, terminal,
+                                   scenario.ExportFields });
             }
         }
-        else {
-            out.reserve(config.Scenarios.size());
-            for (const auto& [sc_name, sc] : config.Scenarios)
-                out.push_back({ sc_name, sc });
-        }
-        return out;
+        return solves;
+    }
+
+    // PlanSolves() in ascending frequency, stably: the solves at one
+    // frequency, field and coupling alike, run together and share whatever a
+    // time-harmonic solver builds per frequency (a factorization, a
+    // preconditioner). A coupling scenario's columns stay together and in
+    // order, and the coupling matrices come out in ascending frequency.
+    std::vector<SolveStep> PlanSolvesByFrequency() const {
+        std::vector<SolveStep> solves = PlanSolves();
+        std::stable_sort(solves.begin(), solves.end(), [](const SolveStep& a, const SolveStep& b) {
+            return a.Drive.Frequency < b.Drive.Frequency;
+        });
+        return solves;
     }
 
     // Fold the just-solved scenario's local error indicator into the running
@@ -673,10 +705,9 @@ protected:
     // Shared per-scenario serialization: recover the field set ONCE, then fan it
     // out to whichever formats are enabled. The writer owns the format details;
     // solvers only declare WHAT to export via CollectExportFields().
-    void SaveScenario(const std::string& scenario_name, const Scenario& scenario,
-        const std::string& driven_terminal = {}, const std::vector<RegionLoss>& losses = {}) {
-        if (!result_writer || !result_writer->WantsFields()) return;
-        result_writer->WriteScenario(scenario_name, scenario, CollectExportFields(), driven_terminal,
+    void SaveScenario(const SolveStep& step, const std::vector<RegionLoss>& losses = {}) {
+        if (!step.ExportFields || !result_writer || !result_writer->WantsFields()) return;
+        result_writer->WriteScenario(step.Name, step.Drive, CollectExportFields(), step.Terminal,
             losses);
     }
 
@@ -735,7 +766,7 @@ private:
     }
 
     // Terminal names in config (name-sorted) order. This is the same order
-    // BuildSolveScenarios() drives the coupling columns in, so it labels the
+    // PlanSolves() drives the coupling columns in, so it labels the
     // rows/columns of any coupling matrix consistently.
     std::vector<std::string> TerminalNames() const {
         std::vector<std::string> names;

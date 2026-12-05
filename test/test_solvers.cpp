@@ -13,6 +13,7 @@
 #include "solvers/magnetostatic_solver.hpp"
 #include "solvers/magnetoquasistatic_solver.hpp"
 #include "solvers/solver_factory.hpp"
+#include "coupling_config.hpp"
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -229,7 +230,7 @@ TEST_CASE("An axisymmetric domain touching the axis at a point is solved with A_
     json config = {
         {"simulation", {{"physics_type", "magnetoquasistatics"}, {"mesh", mesh_file},
                         {"order", 2}, {"geometry_type", "axisymmetric"},
-                        {"analysis_type", "field"}, {"linear_solver", "direct"}}},
+                        {"linear_solver", "direct"}}},
         {"entity_groups", json::array({
             {{"name", "Domain"}, {"dim", 2}, {"attribute_ids", {1}}},
             {{"name", "Right"}, {"dim", 1}, {"attribute_ids", {2}}}})},
@@ -451,13 +452,16 @@ public:
     ScenarioOrderProbe(mfem::Mesh& mesh, const ProblemConfig& config)
         : PhysicsSolver(mesh, config) {}
 
-    std::vector<std::string> ScenarioNames() const {
-        std::vector<std::string> names;
-        for (const auto& [name, scenario] : BuildSolveScenarios()) {
-            names.push_back(name);
+    // Each planned solve's progress label, in order.
+    std::vector<std::string> Plan(bool by_frequency = false) const {
+        std::vector<std::string> labels;
+        for (const SolveStep& step : by_frequency ? PlanSolvesByFrequency() : PlanSolves()) {
+            labels.push_back(step.Label());
         }
-        return names;
+        return labels;
     }
+
+    std::vector<SolveStep> Steps() const { return PlanSolves(); }
 
     void Setup() override {}
     void SaveAnalysisResults() override {}
@@ -624,13 +628,66 @@ TEST_CASE("Field scenarios preserve declaration order", "[solvers][scenarios]") 
     mfem::Mesh mesh(mesh_file.c_str(), 1, 1);
 
     ProblemConfig config;
-    config.AnalysisType = AnalysisType::Field;
     config.Scenarios.emplace_back("Zulu", Scenario{});
     config.Scenarios.emplace_back("Alpha", Scenario{});
     config.Scenarios.emplace_back("Middle", Scenario{});
 
     ScenarioOrderProbe probe(mesh, config);
-    REQUIRE((probe.ScenarioNames() == std::vector<std::string>{"Zulu", "Alpha", "Middle"}));
+    REQUIRE((probe.Plan() == std::vector<std::string>{
+        "scenario 'Zulu'", "scenario 'Alpha'", "scenario 'Middle'"}));
+
+    fs::remove(mesh_file);
+}
+
+// A coupling scenario is one unit-drive solve per terminal, in terminal
+// (name) order, where the scenario is declared; field scenarios run as given.
+TEST_CASE("A coupling scenario plans one unit drive per terminal", "[solvers][scenarios][coupling]") {
+    const std::string mesh_file = "test_scenario_plan.mesh";
+    CreateTestMesh(mesh_file);
+    mfem::Mesh mesh(mesh_file.c_str(), 1, 1);
+
+    ProblemConfig config;
+    config.Terminals["Beta"] = Terminal{};
+    config.Terminals["Alpha"] = Terminal{};
+    Scenario field;
+    field.Frequency = 60.0;
+    field.Excitations.push_back({"Beta", 5.0, 30.0});
+    Scenario coupling;
+    coupling.AnalysisType = AnalysisType::CouplingMatrix;
+    coupling.Frequency = 10.0;
+    coupling.ExportFields = true;
+    Scenario low_field;
+    low_field.Frequency = 10.0;
+    config.Scenarios.emplace_back("rated", field);
+    config.Scenarios.emplace_back("L", coupling);
+    config.Scenarios.emplace_back("low", low_field);
+
+    ScenarioOrderProbe probe(mesh, config);
+    REQUIRE((probe.Plan() == std::vector<std::string>{"scenario 'rated'",
+        "scenario 'L', terminal 'Alpha'", "scenario 'L', terminal 'Beta'", "scenario 'low'"}));
+
+    const auto steps = probe.Steps();
+    REQUIRE_FALSE(steps[0].IsCoupling());
+    REQUIRE(steps[0].ExportFields);
+    REQUIRE(steps[0].Drive.Excitations.size() == 1);
+    REQUIRE(steps[0].Drive.Excitations[0].Value == 5.0);
+    for (int column = 0; column < 2; ++column) {
+        const auto& step = steps[1 + column];
+        REQUIRE(step.Column == column);
+        REQUIRE(step.ExportFields);
+        REQUIRE(step.Drive.AnalysisType == AnalysisType::CouplingMatrix);
+        REQUIRE(step.Drive.Frequency == 10.0);
+        REQUIRE(step.Drive.Excitations.size() == 1);
+        REQUIRE(step.Drive.Excitations[0].TerminalName == step.Terminal);
+        REQUIRE(step.Drive.Excitations[0].Value == 1.0);
+        REQUIRE(step.Drive.Excitations[0].Phase == 0.0);
+    }
+
+    SECTION("by frequency, stably, keeping a coupling scenario's columns together") {
+        REQUIRE((probe.Plan(true) == std::vector<std::string>{
+            "scenario 'L', terminal 'Alpha'", "scenario 'L', terminal 'Beta'",
+            "scenario 'low'", "scenario 'rated'"}));
+    }
 
     fs::remove(mesh_file);
 }
@@ -865,7 +922,6 @@ json MakePlanarStripConfig(const std::string& physics,
             {"mesh", mesh_file},
             {"order", order},
             {"geometry_type", "planar"},
-            {"analysis_type", "field"},
             {"solver_tolerance", 1e-12},
             {"solver_max_iter", 4000},
             {"solver_print_level", 0}
@@ -1486,7 +1542,6 @@ json MakeCurrentLoopConfig(const std::string& physics,
             {"mesh", mesh_file},
             {"order", 2},
             {"geometry_type", "axisymmetric"},
-            {"analysis_type", "coupling_matrix"},
             {"solver_tolerance", 1e-14},
             {"solver_max_iter", 8000},
             {"solver_print_level", 0}
@@ -1509,7 +1564,7 @@ json MakeCurrentLoopConfig(const std::string& physics,
              {"entity_group", "Outer"}, {"value", 0.0}}
         })},
         {"scenarios", json::array({
-            {{"name", "loop"}, {"excitations", json::array()}}
+            {{"name", "loop"}, {"analysis_type", "coupling_matrix"}}
         })}
     };
 }
@@ -1524,7 +1579,6 @@ json MakeShieldedTurnsConfig(const std::string& mesh_file, double frequency) {
             {"mesh", mesh_file},
             {"order", 1},
             {"geometry_type", "axisymmetric"},
-            {"analysis_type", "coupling_matrix"},
             {"solver_tolerance", 1e-12},
             {"solver_max_iter", 4000},
             {"solver_print_level", 0}
@@ -1560,12 +1614,12 @@ json MakeShieldedTurnsConfig(const std::string& mesh_file, double frequency) {
             {{"name", "point"},
              {"frequency", {{"scale", "linear"}, {"start", frequency},
                             {"stop", frequency}, {"points", 1}}},
-             {"excitations", json::array()}}
+             {"analysis_type", "coupling_matrix"}}
         })}
     };
 }
 
-// Common AMR-enabled coaxial-capacitor config (Field analysis, one energized
+// Common AMR-enabled coaxial-capacitor config (one energized field
 // scenario). Outputs are off by default; callers enable Gmsh output as needed.
 json MakeCoaxAmrConfig(const std::string& mesh_file, int max_iterations) {
     return json{
@@ -1574,7 +1628,6 @@ json MakeCoaxAmrConfig(const std::string& mesh_file, int max_iterations) {
             {"mesh", mesh_file},
             {"order", 1},
             {"geometry_type", "axisymmetric"},
-            {"analysis_type", "field"},
             {"amr", {
                 {"enabled", true},
                 {"max_iterations", max_iterations},
@@ -1835,7 +1888,6 @@ TEST_CASE("Electrostatic solver satisfies dielectric interface conditions",
             {"mesh", mesh_file},
             {"order", 1},
             {"geometry_type", "planar"},
-            {"analysis_type", "field"},
             {"solver_tolerance", 1e-12},
             {"solver_max_iter", 4000},
             {"solver_print_level", 0}
@@ -1906,7 +1958,7 @@ TEST_CASE("Electrostatic capacitance matrix is analytic and reciprocal",
     json config = MakePlanarStripConfig(
         "electrostatics", mesh_file, 1,
         {{"epsilon_r", relative_permittivity}}, 0.0, 0.0);
-    config["simulation"]["analysis_type"] = "coupling_matrix";
+    UseCouplingMatrix(config);
     config["output"] = {{"directory", results_directory + "/nested"},
         {"hdf5", {{"file", "coupling_electrostatics.h5"}}}};
     config["boundary_conditions"] = json::array();
@@ -1956,7 +2008,7 @@ TEST_CASE("Robin boundaries next to a terminal enter its charge",
 
     json config = MakePlanarStripConfig(
         "electrostatics", mesh_file, 2, {{"epsilon_r", 1.0}}, 0.0, 0.0);
-    config["simulation"]["analysis_type"] = "coupling_matrix";
+    UseCouplingMatrix(config);
     config["entity_groups"].push_back({{"name", "Sides"}, {"dim", 1}, {"attribute_ids", {3}}});
     config["boundary_conditions"] = json::array({
         {{"name", "Sides"}, {"type", "robin"}, {"entity_group", "Sides"},
@@ -2062,7 +2114,6 @@ json MakeBoxCapacitorConfig(const std::string& mesh_file, double epsilon_r) {
             {"mesh", mesh_file},
             {"order", 1},
             {"geometry_type", "3d"},
-            {"analysis_type", "coupling_matrix"},
             {"solver_tolerance", 1e-12},
             {"solver_max_iter", 4000},
             {"solver_print_level", 0}
@@ -2083,7 +2134,7 @@ json MakeBoxCapacitorConfig(const std::string& mesh_file, double epsilon_r) {
             {{"name", "Top"},    {"quantity", "voltage"}, {"entity_group", "Top"}}
         })},
         {"boundary_conditions", json::array()},
-        {"scenarios", json::array()}
+        {"scenarios", json::array({{{"name", "coupling"}, {"analysis_type", "coupling_matrix"}}})}
     };
 }
 } // namespace
@@ -2240,7 +2291,6 @@ json MakeSphereConfig(const std::string& mesh_file, const json& outer_bc,
             {"mesh", mesh_file},
             {"order", 2},
             {"geometry_type", "3d"},
-            {"analysis_type", "coupling_matrix"},
             {"solver_tolerance", 1e-12},
             {"solver_max_iter", 4000},
             {"solver_print_level", 0}
@@ -2258,7 +2308,7 @@ json MakeSphereConfig(const std::string& mesh_file, const json& outer_bc,
         })},
         {"terminals", terminals},
         {"boundary_conditions", outer_bc.is_null() ? json::array() : json::array({outer_bc})},
-        {"scenarios", json::array()}
+        {"scenarios", json::array({{{"name", "coupling"}, {"analysis_type", "coupling_matrix"}}})}
     };
 }
 
@@ -2341,7 +2391,6 @@ TEST_CASE("3D field run writes ParaView, Gmsh and HDF5 output",
     CreateBoxTetMesh(mesh_file, 0.2, 0.1, 0.05, 2, 2, 2);
 
     json config = MakeBoxCapacitorConfig(mesh_file, 2.0);
-    config["simulation"]["analysis_type"] = "field";
     config["simulation"]["order"] = 2;
     config["scenarios"] = json::array({
         {{"name", "Drive"}, {"excitations", json::array({{{"terminal", "Top"}, {"value", 1.0}}})}}});
@@ -2460,7 +2509,7 @@ TEST_CASE("Electrostatic coupling ignores fixed Neumann background",
 
     json config = MakePlanarStripConfig(
         "electrostatics", mesh_file, 1, {{"epsilon_r", 2.5}}, 0.0, 0.0);
-    config["simulation"]["analysis_type"] = "coupling_matrix";
+    UseCouplingMatrix(config);
     config["boundary_conditions"] = json::array();
     config["terminals"] = json::array({
         {{"name", "Left"}, {"quantity", "voltage"}, {"entity_group", "Left"}},
@@ -2504,7 +2553,7 @@ TEST_CASE("Axisymmetric capacitance matches the analytic coaxial value",
 
     json config = MakeCoaxAmrConfig(mesh_file, 1);
     config["simulation"]["amr"]["enabled"] = false;
-    config["simulation"]["analysis_type"] = "coupling_matrix";
+    UseCouplingMatrix(config);
 
     mfem::Mesh mesh(mesh_file.c_str(), 1, 1);
     ElectrostaticSolver solver(mesh, DecodeConfig(config, matrix_file));
@@ -2550,7 +2599,7 @@ TEST_CASE("Axisymmetric Robin boundary matches the analytic coaxial charge",
     json config = MakeCoaxAmrConfig(mesh_file, 1);
     config["simulation"]["amr"]["enabled"] = false;
     config["simulation"]["order"] = 2;
-    config["simulation"]["analysis_type"] = "coupling_matrix";
+    UseCouplingMatrix(config);
     config["terminals"] = json::array({
         {{"name", "Inner"}, {"quantity", "voltage"}, {"entity_group", "Inner"}}});
     config["boundary_conditions"] = json::array({
@@ -2589,7 +2638,7 @@ TEST_CASE("Axisymmetric coaxial capacitance converges at the expected order",
 
         json config = MakeCoaxAmrConfig(mesh_file, 1);
         config["simulation"]["amr"]["enabled"] = false;
-        config["simulation"]["analysis_type"] = "coupling_matrix";
+        UseCouplingMatrix(config);
 
         mfem::Mesh mesh(mesh_file.c_str(), 1, 1);
         ElectrostaticSolver solver(mesh, DecodeConfig(config, matrix_file));
@@ -2688,7 +2737,7 @@ TEST_CASE("Axisymmetric coax with one or two dielectrics matches the closed form
         REQUIRE(worst_Ez < 2e-5);
     }
 
-    config["simulation"]["analysis_type"] = "coupling_matrix";
+    UseCouplingMatrix(config);
     mfem::Mesh mesh(mesh_file.c_str(), 1, 1);
     ElectrostaticSolver solver(mesh, DecodeConfig(config, matrix_file));
     solver.Setup();
@@ -2720,7 +2769,7 @@ TEST_CASE("Two-layer coaxial capacitance converges at the expected order",
         CreateCoaxMesh(mesh_file, a, b, h, nr, 1, nr / 2);
         json config = MakeCoaxAmrConfig(mesh_file, 1);
         config["simulation"]["amr"]["enabled"] = false;
-        config["simulation"]["analysis_type"] = "coupling_matrix";
+        UseCouplingMatrix(config);
         config["entity_groups"].push_back({{"name", "OuterDielectric"}, {"dim", 2}, {"attribute_ids", {2}}});
         config["regions"] = json::array({
             {{"name", "Inner"}, {"entity_group", "Dielectric"}, {"material", "Inner"}},
@@ -2753,7 +2802,7 @@ TEST_CASE("Magnetostatic inductance matrix is reciprocal and distinguishes rows"
 
     json config = MakePlanarStripConfig(
         "magnetostatics", mesh_file, 1, {{"mu_r", 1.0}}, 0.0, 0.0);
-    config["simulation"]["analysis_type"] = "coupling_matrix";
+    UseCouplingMatrix(config);
     config["entity_groups"].push_back(
         {{"name", "CoilA"}, {"dim", 2}, {"attribute_ids", {1}}});
     config["entity_groups"].push_back(
@@ -2846,7 +2895,7 @@ TEST_CASE("Multigrid PCG and the direct solver agree on the 2D static operators"
         json config = MakeCoaxAmrConfig(mesh_file, 1);
         config["simulation"]["amr"]["enabled"] = false;
         config["simulation"]["order"] = 2;
-        config["simulation"]["analysis_type"] = "coupling_matrix";
+        UseCouplingMatrix(config);
         mfem::Mesh mesh(mesh_file.c_str(), 1, 1);
         auto make = [&mesh](const json& c, const std::string& archive) {
             return std::make_unique<ElectrostaticSolver>(mesh, DecodeConfig(c, archive));
@@ -3003,7 +3052,7 @@ TEST_CASE("Magnetoquasistatic loop inductance matches the analytic ring value at
          {"conductor_type", "massive"}, {"entity_group", "LoopDomain"}}
     });
     config["scenarios"] = json::array({
-        {{"name", "loop"}, {"frequency", 0.1}, {"excitations", json::array()}}
+        {{"name", "loop"}, {"frequency", 0.1}, {"analysis_type", "coupling_matrix"}}
     });
 
     mfem::Mesh mesh(mesh_file.c_str(), 1, 1);
@@ -3120,7 +3169,7 @@ TEST_CASE("Magnetostatic coupling ignores fixed Neumann background",
 
     json config = MakePlanarStripConfig(
         "magnetostatics", mesh_file, 1, {{"mu_r", 1.0}}, 0.0, 0.0);
-    config["simulation"]["analysis_type"] = "coupling_matrix";
+    UseCouplingMatrix(config);
     config["entity_groups"].push_back(
         {{"name", "CoilA"}, {"dim", 2}, {"attribute_ids", {1}}});
     config["entity_groups"].push_back(
@@ -3445,11 +3494,9 @@ TEST_CASE("MQS coupling supports mixed massive and stranded conductors",
 
     json config = MakePlanarStripConfig(
         "magnetoquasistatics", mesh_file, 1, {{"mu_r", 1.0}}, 0.0, 0.0);
-    config["simulation"]["analysis_type"] = "coupling_matrix";
     config["scenarios"] = json::array({
         {{"name", "low"}, {"frequency", 100.0}, {"excitations", json::array()}},
-        {{"name", "high"}, {"frequency", 1000.0}, {"excitations", json::array()}},
-        {{"name", "duplicate"}, {"frequency", 100.0}, {"excitations", json::array()}}
+        {{"name", "high"}, {"frequency", 1000.0}, {"excitations", json::array()}}
     });
     config["entity_groups"].push_back(
         {{"name", "StrandedDomain"}, {"dim", 2}, {"attribute_ids", {1}}});
@@ -3474,6 +3521,7 @@ TEST_CASE("MQS coupling supports mixed massive and stranded conductors",
          {"conductor_type", "stranded"}, {"entity_group", "StrandedDomain"}}
     });
 
+    UseCouplingMatrix(config);
     mfem::Mesh mesh(mesh_file.c_str(), 1, 1);
     MagnetoquasistaticSolver solver(mesh, DecodeConfig(config, matrix_file));
     solver.Setup();
@@ -3511,6 +3559,88 @@ TEST_CASE("MQS coupling supports mixed massive and stranded conductors",
     fs::remove(mesh_file);
 }
 
+// Field and coupling scenarios in one run give what each gives alone: the
+// coupling matrices, at every frequency, and the field scenario's solution.
+// The 1000 Hz field solve runs between the coupling columns' frequencies and
+// shares its frequency with one of them.
+TEST_CASE("One MQS run mixes field and coupling scenarios",
+          "[solvers][mqs][coupling][scenarios]") {
+    const std::string mesh_file = "test_mqs_mixed_analyses.mesh";
+    CreateLayeredStripMesh(mesh_file, 0.2, 0.05, 2, 1, 1);
+
+    json config = MakePlanarStripConfig(
+        "magnetoquasistatics", mesh_file, 1, {{"mu_r", 1.0}}, 0.0, 0.0);
+    config["entity_groups"].push_back(
+        {{"name", "StrandedDomain"}, {"dim", 2}, {"attribute_ids", {1}}});
+    config["entity_groups"].push_back(
+        {{"name", "MassiveDomain"}, {"dim", 2}, {"attribute_ids", {2}}});
+    config["materials"] = json::array({
+        {{"name", "Air"}, {"properties", {{"mu_r", 1.0}, {"sigma", 0.0}}}},
+        {{"name", "Copper"}, {"properties", {{"mu_r", 1.0}, {"sigma", 1.0e6}}}}});
+    config["regions"] = json::array({
+        {{"name", "Stranded"}, {"entity_group", "StrandedDomain"}, {"material", "Air"}},
+        {{"name", "Massive"}, {"entity_group", "MassiveDomain"}, {"material", "Copper"}}});
+    config["terminals"] = json::array({
+        {{"name", "Massive"}, {"quantity", "current"},
+         {"conductor_type", "massive"}, {"entity_group", "MassiveDomain"}},
+        {{"name", "Stranded"}, {"quantity", "current"},
+         {"conductor_type", "stranded"}, {"entity_group", "StrandedDomain"}}});
+    const json field = {{"name", "rated"}, {"frequency", 1000.0},
+        {"excitations", json::array({
+            {{"terminal", "Massive"}, {"value", 2.0}, {"phase", 30.0}},
+            {{"terminal", "Stranded"}, {"value", 1.0}}})}};
+    const json coupling = {{"name", "Z"}, {"analysis_type", "coupling_matrix"},
+        {"frequency", {100.0, 1000.0}}};
+
+    auto run = [&](const json& scenarios, const std::string& archive) {
+        json source = config;
+        source["scenarios"] = scenarios;
+        mfem::Mesh mesh(mesh_file.c_str(), 1, 1);
+        MagnetoquasistaticSolver solver(mesh, DecodeConfig(source, archive));
+        solver.Setup();
+        solver.Run();
+        solver.SaveAnalysis();
+    };
+    run(json::array({field, coupling}), "mixed.h5");
+    run(json::array({coupling}), "coupling_only.h5");
+    run(json::array({field}), "field_only.h5");
+
+    for (const char* quantity : {"Inductance", "Resistance"}) {
+        for (std::size_t point = 0; point < 2; ++point) {
+            RequireMatricesEqual(ReadHdf5Matrix("mixed.h5", quantity, point),
+                                 ReadHdf5Matrix("coupling_only.h5", quantity, point), 1e-12);
+        }
+    }
+    auto scenario = [](const std::string& archive, const std::string& attribute) {
+        HighFive::File file(archive, HighFive::File::ReadOnly);
+        REQUIRE(file.getGroup("scenarios").getNumberObjects() == 1);
+        std::string value;
+        file.getGroup("scenarios/scenario_000000").getAttribute(attribute).read(value);
+        return value;
+    };
+    // Only the field scenario exports fields: coupling scenarios do so on request.
+    REQUIRE(scenario("mixed.h5", "name") == "rated");
+    REQUIRE(scenario("mixed.h5", "analysis_type") == "field");
+    auto field_values = [](const std::string& archive) {
+        HighFive::File file(archive, HighFive::File::ReadOnly);
+        std::vector<double> values;
+        file.getDataSet("scenarios/scenario_000000/fields/A_Real/values").read(values);
+        return values;
+    };
+    const std::vector<double> mixed = field_values("mixed.h5");
+    const std::vector<double> alone = field_values("field_only.h5");
+    REQUIRE(mixed.size() == alone.size());
+    double peak = 0.0;
+    for (const double value : alone) peak = std::max(peak, std::abs(value));
+    REQUIRE(peak > 0.0);
+    for (std::size_t i = 0; i < mixed.size(); ++i) {
+        REQUIRE(mixed[i] == Catch::Approx(alone[i]).margin(1e-12 * peak));
+    }
+
+    for (const char* archive : {"mixed.h5", "coupling_only.h5", "field_only.h5"}) fs::remove(archive);
+    fs::remove(mesh_file);
+}
+
 TEST_CASE("MQS coupling ignores fixed Neumann background",
           "[solvers][mqs][coupling][m2]") {
     const std::string mesh_file = "test_mqs_coupling_background.mesh";
@@ -3520,7 +3650,6 @@ TEST_CASE("MQS coupling ignores fixed Neumann background",
     json config = MakePlanarStripConfig(
         "magnetoquasistatics", mesh_file, 1,
         {{"mu_r", 1.0}, {"sigma", 1.0e6}}, 0.0, 0.0);
-    config["simulation"]["analysis_type"] = "coupling_matrix";
     config["scenarios"] = json::array({
         {{"name", "point"}, {"frequency", 1000.0}, {"excitations", json::array()}}
     });
@@ -3533,6 +3662,8 @@ TEST_CASE("MQS coupling ignores fixed Neumann background",
         {{"name", "Drive"}, {"quantity", "current"},
          {"conductor_type", "massive"}, {"entity_group", "DriveDomain"}}
     });
+
+    UseCouplingMatrix(config);
 
     auto solve = [&]() {
         mfem::Mesh mesh(mesh_file.c_str(), 1, 1);
@@ -3587,7 +3718,6 @@ TEST_CASE("Axisymmetric massive-port resistance matches the analytic DC value",
             {"mesh", mesh_file},
             {"order", 2},
             {"geometry_type", "axisymmetric"},
-            {"analysis_type", "coupling_matrix"},
             {"solver_tolerance", 1e-14},
             {"solver_max_iter", 4000},
             {"solver_print_level", 0}
@@ -3614,7 +3744,7 @@ TEST_CASE("Axisymmetric massive-port resistance matches the analytic DC value",
         })},
         {"scenarios", json::array({
             {{"name", "dc"}, {"frequency", frequency},
-             {"excitations", json::array()}}
+             {"analysis_type", "coupling_matrix"}}
         })}
     };
 
@@ -3676,7 +3806,6 @@ TEST_CASE("MQS Joule loss matches the analytic DC value",
             {"mesh", mesh_file},
             {"order", 2},
             {"geometry_type", "axisymmetric"},
-            {"analysis_type", "field"},
             {"solver_tolerance", 1e-14},
             {"solver_max_iter", 4000},
             {"solver_print_level", 0}
@@ -3748,7 +3877,6 @@ TEST_CASE("MQS heterogeneous massive-port conductance is piecewise and order ind
         json config = MakePlanarStripConfig(
             "magnetoquasistatics", mesh_file, 1,
             {{"mu_r", 1.0}, {"sigma", sigma_left}}, 0.0, 0.0);
-        config["simulation"]["analysis_type"] = "coupling_matrix";
         config["scenarios"] = json::array({
             {{"name", "heterogeneous"}, {"frequency", 60.0},
              {"excitations", json::array()}}
@@ -3774,6 +3902,7 @@ TEST_CASE("MQS heterogeneous massive-port conductance is piecewise and order ind
              {"conductor_type", "massive"}, {"entity_group", "PortDomain"}}
         });
 
+        UseCouplingMatrix(config);
         mfem::Mesh mesh(mesh_file.c_str(), 1, 1);
         MagnetoquasistaticSolver solver(mesh, DecodeConfig(config, matrix_file));
         solver.Setup();
@@ -3816,7 +3945,6 @@ TEST_CASE("MQS coupling keeps open-current regions passive and off-matrix",
     json config = MakePlanarStripConfig(
         "magnetoquasistatics", mesh_file, 1,
         {{"mu_r", 1.0}, {"sigma", 1.0e6}}, 0.0, 0.0);
-    config["simulation"]["analysis_type"] = "coupling_matrix";
     config["scenarios"] = json::array({
         {{"name", "point"},
          {"frequency", {{"scale", "linear"}, {"start", 1000.0},
@@ -3836,6 +3964,7 @@ TEST_CASE("MQS coupling keeps open-current regions passive and off-matrix",
          {"conductor_type", "massive"}, {"entity_group", "DriveDomain"}}
     });
 
+    UseCouplingMatrix(config);
     mfem::Mesh baseline_mesh(mesh_file.c_str(), 1, 1);
     MagnetoquasistaticSolver baseline_solver(baseline_mesh, DecodeConfig(config, matrix_file));
     baseline_solver.Setup();
@@ -4003,7 +4132,6 @@ TEST_CASE("MQS unported conductive region dissipates and is reported",
     // Field analysis with one turn driven. The shield keeps the default
     // current_constraint of "none", so it owns no voltage unknown at all.
     json config = MakeShieldedTurnsConfig(mesh_file, frequency);
-    config["simulation"]["analysis_type"] = "field";
     config["scenarios"] = json::array({
         {{"name", "drive"}, {"frequency", frequency},
          {"excitations", json::array({
@@ -4094,7 +4222,6 @@ TEST_CASE("MQS loss excludes non-conducting and stranded regions",
 
     json config = MakePlanarStripConfig(
         "magnetoquasistatics", mesh_file, 1, {{"mu_r", 1.0}}, 0.0, 0.0);
-    config["simulation"]["analysis_type"] = "field";
     config["entity_groups"].push_back(
         {{"name", "StrandedDomain"}, {"dim", 2}, {"attribute_ids", {1}}});
     config["entity_groups"].push_back(
@@ -4182,7 +4309,7 @@ TEST_CASE("MQS massive ring conductance matches the exact value near the axis",
     const json config = {
         {"simulation", {{"physics_type", "magnetoquasistatics"}, {"mesh", "unused"},
             {"order", 2}, {"geometry_type", "axisymmetric"},
-            {"analysis_type", "coupling_matrix"}, {"solver_print_level", 0}}},
+            {"solver_print_level", 0}}},
         {"entity_groups", json::array({
             {{"name", "Ring"}, {"dim", 2}, {"attribute_ids", {1}}},
             {{"name", "Walls"}, {"dim", 1}, {"attribute_ids", {1, 2, 3, 4}}}})},
@@ -4195,7 +4322,7 @@ TEST_CASE("MQS massive ring conductance matches the exact value near the axis",
             {{"name", "Ring"}, {"quantity", "current"}, {"conductor_type", "massive"},
              {"entity_group", "Ring"}}})},
         {"scenarios", json::array({
-            {{"name", "dc"}, {"frequency", 1e-6}, {"excitations", json::array()}}})}};
+            {{"name", "dc"}, {"frequency", 1e-6}, {"analysis_type", "coupling_matrix"}}})}};
 
     for (double ratio : {1.0, 0.1, 0.01, 0.0025}) {  // a / (b - a)
         const double a = ratio * width;
@@ -4237,7 +4364,7 @@ TEST_CASE("A massive ring has one inductance in magnetostatics and low-frequency
     auto inductance = [&](const std::string& physics, const std::string& type) {
         json config = {
             {"simulation", {{"physics_type", physics}, {"mesh", "unused"}, {"order", 2},
-                {"geometry_type", "axisymmetric"}, {"analysis_type", "coupling_matrix"},
+                {"geometry_type", "axisymmetric"}, 
                 {"solver_print_level", 0}}},
             {"entity_groups", json::array({
                 {{"name", "Air"}, {"dim", 2}, {"attribute_ids", {1}}},
@@ -4255,7 +4382,7 @@ TEST_CASE("A massive ring has one inductance in magnetostatics and low-frequency
                 {{"name", "Ring"}, {"quantity", "current"}, {"conductor_type", type},
                  {"entity_group", "Ring"}}})},
             {"scenarios", json::array({
-                {{"name", "drive"}, {"frequency", 1e-6}, {"excitations", json::array()}}})}};
+                {{"name", "drive"}, {"frequency", 1e-6}, {"analysis_type", "coupling_matrix"}}})}};
         if (physics == "magnetostatics") { config["scenarios"][0].erase("frequency"); }
         mfem::Mesh mesh = make_mesh();
         auto solver = SolverFactory::Instance().Create(mesh, DecodeConfig(config, matrix_file));
@@ -4283,7 +4410,6 @@ TEST_CASE("MQS total Joule loss balances the delivered port power",
                             /*height=*/0.04, /*nz=*/8, /*cells_per_band=*/32);
 
     json config = MakeShieldedTurnsConfig(mesh_file, frequency);
-    config["simulation"]["analysis_type"] = "field";
     config["simulation"]["order"] = 2;
     // The shield is left unconstrained, so it dissipates without owning a port.
     config["scenarios"] = json::array({
@@ -4341,7 +4467,6 @@ TEST_CASE("MQS loss balances the power of several terminals driven together",
     CreateShieldedTurnsMesh(mesh_file, /*r_min=*/0.05, /*r_max=*/0.20,
                             /*height=*/0.04, /*nz=*/4, /*cells_per_band=*/8);
     json config = MakeShieldedTurnsConfig(mesh_file, 1000.0);
-    config["simulation"]["analysis_type"] = "field";
     config["simulation"]["order"] = 2;
     const std::map<std::string, double> currents = {{"TurnA", 1.0}, {"TurnB", -0.6}};
     json excitations = json::array();
@@ -4823,7 +4948,6 @@ TEST_CASE("Solvers share output destinations and coupling field policy", "[solve
             CreatePlanarStripMesh(mesh_file, 0.2, 0.1, 3, 2);
             json source = MakePlanarStripConfig(physics, mesh_file, 1,
                 {{"epsilon_r", 1.0}, {"mu_r", 1.0}, {"sigma", 0.0}}, 0.0, 0.0);
-            source["simulation"]["analysis_type"] = "coupling_matrix";
             const bool electrostatic = physics == "electrostatics";
             const bool mqs = physics == "magnetoquasistatics";
             source["terminals"] = json::array({{
@@ -4844,20 +4968,20 @@ TEST_CASE("Solvers share output destinations and coupling field policy", "[solve
             bool field_analysis = false;
             SECTION("coupling fields default to disabled") {}
             SECTION("coupling fields can be enabled") {
-                source["output"]["export_fields_for_coupling_matrix"] = true;
                 fields_enabled = true;
             }
             SECTION("field analysis supports HDF5 alone") {
-                source["simulation"]["analysis_type"] = "field";
                 source["output"].erase("paraview");
                 source["output"].erase("gmsh");
                 fields_enabled = true;
                 field_analysis = true;
             }
             SECTION("omitting formats produces no files") {
-                source["output"] = {{"directory", (root / "out").string()}, {"export_fields_for_coupling_matrix", true}};
+                source["output"] = {{"directory", (root / "out").string()}};
+                fields_enabled = true;
                 formats_enabled = false;
             }
+            if (!field_analysis) UseCouplingMatrix(source, fields_enabled);
             {
                 mfem::Mesh mesh(mesh_file.c_str(), 1, 0);
                 auto solver = SolverFactory::Instance().Create(mesh, DecodeConfig(source));
@@ -4881,6 +5005,9 @@ TEST_CASE("Solvers share output destinations and coupling field policy", "[solve
                         archive.getGroup("scenarios/scenario_000001").getAttribute("frequency_hz").read(frequency);
                         REQUIRE(frequency == 100.0);
                     }
+                    std::string analysis;
+                    archive.getGroup("scenarios/scenario_000000").getAttribute("analysis_type").read(analysis);
+                    REQUIRE(analysis == (field_analysis ? "field" : "coupling_matrix"));
                     if (!field_analysis) {
                         std::string terminal;
                         archive.getGroup("scenarios/scenario_000000").getAttribute("driven_terminal").read(terminal);
@@ -4895,7 +5022,7 @@ TEST_CASE("Solvers share output destinations and coupling field policy", "[solve
             REQUIRE(fs::exists(root / "out/msh") == visualization);
             if (visualization) {
                 const std::string artifact = mqs ? "scenario_000000_First_point_Drive_A"
-                    : "scenario_000000_CouplingMatrix_Drive_A_Drive_A";
+                    : "scenario_000000_coupling_Drive_A";
                 REQUIRE(fs::exists(root / "out/vtk" / artifact / (artifact + ".pvd")));
                 REQUIRE(fs::exists(root / "out/msh" / (artifact + ".msh")));
             }
@@ -5031,7 +5158,6 @@ TEST_CASE("Magnetostatic far-field truncation error converges as the boundary re
                 {"mesh", mesh_file},
                 {"order", 1},
                 {"geometry_type", "axisymmetric"},
-                {"analysis_type", "coupling_matrix"},
                 {"solver_tolerance", 1e-12},
                 {"solver_max_iter", 4000},
                 {"solver_print_level", 0}
@@ -5060,7 +5186,7 @@ TEST_CASE("Magnetostatic far-field truncation error converges as the boundary re
                  {"entity_group", "CoilDomain"}}
             })},
             {"scenarios", json::array({
-                {{"name", "unit"}, {"excitations", json::array()}}
+                {{"name", "unit"}, {"analysis_type", "coupling_matrix"}}
             })}
         };
 

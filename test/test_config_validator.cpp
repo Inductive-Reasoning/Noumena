@@ -16,7 +16,6 @@ json ValidConfig() {
 		{"simulation", {
 			{"physics_type", "electrostatics"},
 			{"geometry_type", "planar"},
-			{"analysis_type", "field"},
 			{"mesh", "test.msh"},
 			{"order", 1}
 		}},
@@ -456,8 +455,8 @@ TEST_CASE("ConfigValidator enforces canonical simulation field names", "[config_
 
 TEST_CASE("ConfigValidator validates output targets", "[config_validator][output]") {
 	json config = ValidConfig();
-	SECTION("accepts all formats and coupling fields") {
-		config["output"] = {{"directory", "results"}, {"export_fields_for_coupling_matrix", true},
+	SECTION("accepts all formats") {
+		config["output"] = {{"directory", "results"},
 			{"paraview", json::object()}, {"gmsh", {{"version", "4.1"}}},
 			{"hdf5", {{"file", "run.h5"}}}};
 		ConfigValidator validator;
@@ -752,6 +751,82 @@ TEST_CASE("ConfigValidator enforces MQS scenario frequencies", "[config_validato
 	SECTION("does not require frequency for other physics") {
 		ConfigValidator validator;
 		REQUIRE(validator.Validate(ValidConfig()));
+	}
+}
+
+TEST_CASE("ConfigValidator checks each scenario's analysis_type", "[config_validator][coupling]") {
+	auto coupling = [](json scenario = json::object()) {
+		scenario["analysis_type"] = "coupling_matrix";
+		if (!scenario.contains("name")) scenario["name"] = "C";
+		return scenario;
+	};
+	auto validate = [](const json& config, const std::vector<std::string>& fields) {
+		ConfigValidator validator;
+		const bool valid = validator.Validate(config);
+		for (const auto& field : fields) {
+			INFO(field);
+			REQUIRE(HasError(validator, field));
+		}
+		return valid;
+	};
+
+	SECTION("a static run may mix field scenarios and one coupling scenario") {
+		json config = ValidConfig();
+		config["scenarios"].push_back(coupling({{"export_fields", true}}));
+		REQUIRE(validate(config, {}));
+	}
+	SECTION("analysis_type and the coupling field export moved to the scenarios") {
+		json config = ValidConfig();
+		config["simulation"]["analysis_type"] = "coupling_matrix";
+		config["output"] = {{"export_fields_for_coupling_matrix", true}};
+		REQUIRE_FALSE(validate(config,
+			{"simulation.analysis_type", "output.export_fields_for_coupling_matrix"}));
+	}
+	SECTION("values") {
+		json config = ValidConfig();
+		config["scenarios"][0]["analysis_type"] = "impedance";
+		REQUIRE_FALSE(validate(config, {"scenarios[0].analysis_type"}));
+	}
+	SECTION("types") {
+		json config = ValidConfig();
+		config["scenarios"][0]["analysis_type"] = 1;
+		config["scenarios"].push_back(coupling({{"export_fields", "yes"}}));
+		REQUIRE_FALSE(validate(config,
+			{"scenarios[0].analysis_type", "scenarios[1].export_fields"}));
+	}
+	SECTION("export_fields belongs to coupling scenarios") {
+		json config = ValidConfig();
+		config["scenarios"][0]["export_fields"] = true;
+		REQUIRE_FALSE(validate(config, {"scenarios[0].export_fields"}));
+	}
+	SECTION("a coupling scenario has no excitations") {
+		json config = ValidConfig();
+		config["scenarios"].push_back(coupling({{"excitations", json::array()}}));
+		REQUIRE_FALSE(validate(config, {"scenarios[1].excitations"}));
+	}
+	SECTION("a coupling scenario needs a terminal") {
+		json config = ValidConfig();
+		config["terminals"] = json::array();
+		config["scenarios"] = json::array({coupling()});
+		REQUIRE_FALSE(validate(config, {"scenarios[0].analysis_type"}));
+	}
+	SECTION("a static run has one coupling scenario") {
+		json config = ValidConfig();
+		config["scenarios"].push_back(coupling());
+		config["scenarios"].push_back(coupling({{"name", "Again"}}));
+		REQUIRE_FALSE(validate(config, {"scenarios[2].analysis_type"}));
+	}
+	SECTION("time-harmonic coupling scenarios share no frequency") {
+		json config = ValidMqsConfig();
+		config["scenarios"].push_back(coupling({{"name", "Sweep"},
+			{"frequency", {{"scale", "log"}, {"start", 10.0}, {"stop", 1000.0}, {"points", 3}}}}));
+		const double field_frequency = config["scenarios"][0]["frequency"];
+		config["scenarios"].push_back(coupling({{"name", "AtField"}, {"frequency", field_frequency}}));
+		REQUIRE(validate(config, {}));
+
+		config["scenarios"].push_back(coupling({{"name", "Again"}, {"frequency", {1000.0, 5.0}}}));
+		config["scenarios"].push_back(coupling({{"name", "Twice"}, {"frequency", {7.0, 7.0}}}));
+		REQUIRE_FALSE(validate(config, {"scenarios[3].frequency", "scenarios[4].frequency"}));
 	}
 }
 

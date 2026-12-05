@@ -77,7 +77,7 @@ TEST_CASE("Coupling HDF5 stores labeled row-major doubles and metadata", "[hdf5]
 		HighFive::File file(temporary.path.string(), HighFive::File::ReadOnly);
 		int version = 0;
 		file.getAttribute("schema_version").read(version);
-		REQUIRE(version == 2);
+		REQUIRE(version == 3);
 		auto group = file.getGroup("/coupling");
 		std::string physics, geometry, units;
 		group.getAttribute("physics_type").read(physics);

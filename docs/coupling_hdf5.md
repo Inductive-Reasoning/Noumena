@@ -5,15 +5,17 @@ at `results/results.h5` relative to the config file by default. Set
 `output.directory` and `output.hdf5.file` to choose the destination. Missing
 directories are created; each run replaces the archive, rather than appending.
 
-Field analyses store every scenario. Coupling analyses store matrices, and
-store unit-excitation scenario fields only when `output.export_fields_for_coupling_matrix` is
-true. This switch applies to ParaView and Gmsh too, and defaults to false.
+Every field scenario's fields are stored. Coupling scenarios store matrices,
+and store their unit-excitation solves' fields only when the scenario sets
+`export_fields`, which applies to ParaView and Gmsh too and defaults to false.
 Omitting `output.hdf5` disables archive output but not console matrix tables.
 
-## Schema version 2
+## Schema version 3
 
-The root has integer `schema_version = 2` and string attributes `physics_type`,
-`geometry_type`, and `analysis_type`, with the same values as the configuration.
+The root has integer `schema_version = 3` and string attributes `physics_type`
+and `geometry_type`, with the same values as the configuration. Version 3
+moved `analysis_type` from the root to each scenario group, since one run may
+mix field and coupling scenarios; the layout is otherwise version 2's.
 All archived fields reference the final solved mesh. AMR intermediate results
 are replaced on each mesh pass, not retained as extra scenarios.
 
@@ -48,11 +50,14 @@ tetrahedra, bilinear for quadrilaterals, trilinear for hexahedra.
 
 ### Scenario fields
 
-`/scenarios/scenario_000000`, etc., are stable IDs in solve order. Scenario and
+`/scenarios/scenario_000000`, etc., are stable IDs in solve order (for MQS,
+ascending frequency; see [`scenarios`](config_reference.md#scenarios)). Scenario and
 terminal names are metadata, not path components, so punctuation and repeated
 display names cannot collide. Each scenario group has:
 
 - `name`: original scenario name.
+- `analysis_type`: `field`, or `coupling_matrix` for one terminal's solve of a
+  coupling scenario.
 - `mesh`: `/mesh`.
 - `frequency_hz`: numeric frequency for MQS scenarios.
 - `driven_terminal`: the unit-excited terminal for coupling scenarios.
@@ -144,10 +149,10 @@ are stored without rounding to console precision.
 ## MQS frequency axis
 
 `/coupling/frequency_hz` is a one-dimensional array of 64-bit floating-point
-frequencies, with `units = "Hz"`. It contains unique, positive frequencies in
-ascending numerical order. Duplicate frequencies across scenarios or within a
-sweep are solved and stored once. Equality is exact numeric equality, not a
-formatted frequency-string comparison. Scenario names are not dictionary keys.
+frequencies, with `units = "Hz"`. It contains the frequencies of every
+coupling scenario, in ascending numerical order; field scenarios do not appear.
+The configuration validator rejects two coupling scenarios at one frequency,
+so the frequencies are unique. Scenario names are not dictionary keys.
 
 Both `/coupling/Inductance/values` and `/coupling/Resistance/values` have shape
 `[K, N, N]`, where `K` is the frequency count. The first dimension always exists,

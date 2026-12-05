@@ -16,8 +16,6 @@
 #include "../linalg/sparse_direct_solver.hpp"
 
 class ElectrostaticSolver : public PhysicsSolver {
-	enum class ImprintMode { Field, CouplingPerturbation };
-
 	// Primary Spaces
 	std::unique_ptr<mfem::GridFunction> x; // Electric Potential (V)
 
@@ -168,10 +166,10 @@ public:
 		// reaches onto any Robin boundary next to the terminal, and the charge
 		// on the terminal is that DOF's full residual. With the domain
 		// stiffness alone, the flux through the adjoining Robin faces would be
-		// counted as terminal charge. Only coupling runs extract charge, so
-		// only they pay for it.
+		// counted as terminal charge. Only coupling scenarios extract charge,
+		// so only runs with one pay for it.
 		K.reset();
-		if (config.AnalysisType == AnalysisType::CouplingMatrix) {
+		if (config.HasCouplingScenario()) {
 			mfem::BilinearForm unconstrained(fespace.get());
 			AddOperatorIntegrators(unconstrained);
 			unconstrained.Assemble();
@@ -285,17 +283,17 @@ public:
 		return peak;
 	}
 
-	// Field analysis imprints the configured boundary data (nonzero Dirichlet
-	// values and the Neumann load). CouplingPerturbation analysis omits it:
+	// A field scenario imprints the configured boundary data (nonzero Dirichlet
+	// values and the Neumann load). A coupling column omits it:
 	// a coupling coefficient is a derivative with respect to terminal drive,
 	// so each column must be the homogeneous response to a unit terminal
 	// excitation. Because the problem is linear, homogenizing here is exactly
 	// equivalent to subtracting a background baseline solve, at one fewer solve.
-	void ImprintScenario(const Scenario& sc, ImprintMode mode) {
+	void ImprintScenario(const Scenario& sc) {
 		*x = 0.0; // Reset solution for new scenario
 		*b = 0.0;
 
-		if (mode == ImprintMode::Field) {
+		if (sc.AnalysisType == AnalysisType::Field) {
 			*b = natural_rhs;
 			ForEachNonzeroDirichlet([&](mfem::Array<int>& marker, double value) {
 				mfem::ConstantCoefficient c(value);
@@ -318,27 +316,22 @@ public:
 	}
 
 	// Solve + save on the CURRENT mesh/operators. Both analysis types flow through
-	// ONE imprint -> solve loop over BuildSolveScenarios(); only the intrinsic
-	// post-solve action differs: CouplingMatrix gathers an induced-charge column
-	// into C. Shared output policy controls field serialization for either analysis.
+	// ONE imprint -> solve loop over PlanSolves(); only the intrinsic post-solve
+	// action differs: a coupling column gathers its induced charges into C.
 	// Each AMR pass replaces the previous mesh's results.
 	void RunOnCurrentMesh() override {
-		const bool coupling = (config.AnalysisType == AnalysisType::CouplingMatrix);
-		if (coupling) {
-			const int n = static_cast<int>(config.Terminals.size());
-			C = std::make_unique<mfem::DenseMatrix>(n, n);
-			*C = 0.0;
-		}
-
-		int col = 0;
-		for (const auto& [name, sc] : BuildSolveScenarios()) {
-			auto operation = Reporter().Start("scenario '" + name + "'");
-			ImprintScenario(sc, coupling ? ImprintMode::CouplingPerturbation
-											 : ImprintMode::Field);
+		for (const SolveStep& step : PlanSolves()) {
+			auto operation = Reporter().Start(step.Label());
+			if (step.Column == 0) {
+				const int n = static_cast<int>(config.Terminals.size());
+				C = std::make_unique<mfem::DenseMatrix>(n, n);
+				*C = 0.0;
+			}
+			ImprintScenario(step.Drive);
 			SolveSystem();
 			AccumulateScenarioError();
-			if (coupling) { GatherChargeColumn(col++); }
-			SaveScenario(name, sc, coupling ? sc.Excitations.front().TerminalName : "");
+			if (step.IsCoupling()) { GatherChargeColumn(step.Column); }
+			SaveScenario(step);
 		}
 	}
 
@@ -384,7 +377,7 @@ public:
 		// 1 V and all other conductors at 0 V. The matrix is symmetric; diagonals
 		// are positive and off-diagonals negative. Each row sums to that
 		// conductor's capacitance to the grounded boundary.
-		if (config.AnalysisType == AnalysisType::CouplingMatrix) {
+		if (config.HasCouplingScenario()) {
 			if (!C) {
 				Reporter().Warning("WriteCouplingMatrix: coupling matrix not computed.");
 				return;
@@ -403,10 +396,10 @@ private:
 	// negative, diagonals positive. K carries the full geometric measure in
 	// both planar and axisymmetric mode, so Q is already in coulombs and needs
 	// no geometry-dependent scaling here.
-	// The coupling solve is imprinted in CouplingPerturbation mode, so the load
+	// The coupling column is imprinted without the boundary data, so the load
 	// vector is identically zero and K*x is the full reaction, with no RHS
 	// contribution left to subtract.
-	// Terminal order matches BuildSolveScenarios() / WriteCouplingMatrix()
+	// Terminal order matches PlanSolves() / WriteCouplingMatrix()
 	// (config.Terminals order).
 	void GatherChargeColumn(int col) {
 		std::vector<const std::pair<const std::string, Terminal>*> terms;

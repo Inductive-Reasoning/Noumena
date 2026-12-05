@@ -18,7 +18,6 @@ json CanonicalConfig() {
         {"simulation", {
             {"physics_type", "magnetoquasistatics"},
             {"geometry_type", "axisymmetric"},
-            {"analysis_type", "coupling_matrix"},
             {"mesh", "test.msh"},
             {"order", 2},
             {"solver_tolerance", 1e-9},
@@ -60,7 +59,9 @@ json CanonicalConfig() {
             })}},
             {{"name", "First"}, {"frequency", 50.0}, {"excitations", json::array({
                 {{"terminal", "Coil"}, {"value", 10.0}}
-            })}}
+            })}},
+            {{"name", "L"}, {"analysis_type", "coupling_matrix"}, {"export_fields", true},
+             {"frequency", {10.0, 100.0}}}
         })}
     };
 }
@@ -73,7 +74,6 @@ TEST_CASE("InputParser decodes the canonical schema", "[input_parser]") {
 
     REQUIRE(config.PhysicsType == PhysicsType::Magnetoquasistatics);
     REQUIRE(config.GeometryType == GeometryType::Axisymmetric);
-    REQUIRE(config.AnalysisType == AnalysisType::CouplingMatrix);
     REQUIRE(config.Order == 2);
     REQUIRE(config.SolverTolerance == Catch::Approx(1e-9));
     REQUIRE(config.SolverMaxIter == 321);
@@ -107,11 +107,23 @@ TEST_CASE("InputParser decodes the canonical schema", "[input_parser]") {
     REQUIRE(config.BoundaryConditions[0].Value == Catch::Approx(4.0));
     REQUIRE(config.BoundaryConditions[0].RobinCoeff == Catch::Approx(2.0));
 
-    REQUIRE(config.Scenarios.size() == 2);
+    REQUIRE(config.Scenarios.size() == 4);
     REQUIRE(config.Scenarios[0].first == "Second");
+    REQUIRE(config.Scenarios[0].second.AnalysisType == AnalysisType::Field);
+    REQUIRE_FALSE(config.Scenarios[0].second.ExportFields);
     REQUIRE(config.Scenarios[0].second.Frequency == Catch::Approx(50.0));
     REQUIRE(config.Scenarios[0].second.Excitations[0].Value == Catch::Approx(20.0));
     REQUIRE(config.Scenarios[1].first == "First");
+    // A coupling sweep is a coupling scenario per frequency.
+    for (int point = 0; point < 2; ++point) {
+        const Scenario& coupling = config.Scenarios[2 + point].second;
+        REQUIRE(coupling.AnalysisType == AnalysisType::CouplingMatrix);
+        REQUIRE(coupling.ExportFields);
+        REQUIRE(coupling.Excitations.empty());
+        REQUIRE(coupling.Frequency == (point == 0 ? 10.0 : 100.0));
+    }
+    REQUIRE(config.Scenarios[2].first == "L_f1_10Hz");
+    REQUIRE(config.HasCouplingScenario());
 }
 
 TEST_CASE("InputParser decodes every geometry_type", "[input_parser][geometry]") {
@@ -313,17 +325,15 @@ TEST_CASE("InputParser resolves per-format output destinations", "[input_parser]
         REQUIRE_FALSE(output.ParaviewDirectory);
         REQUIRE_FALSE(output.Gmsh);
         REQUIRE_FALSE(output.Hdf5File);
-        REQUIRE_FALSE(output.ExportFieldsForCouplingMatrix);
     }
     SECTION("format objects enable defaults beneath the root") {
-        source["output"] = {{"directory", "exports"}, {"export_fields_for_coupling_matrix", true},
+        source["output"] = {{"directory", "exports"},
             {"paraview", json::object()}, {"gmsh", json::object()}, {"hdf5", json::object()}};
         const auto output = parser.GetProblemConfig().Output;
         REQUIRE(output.ParaviewDirectory == "/tmp/configuration/exports/paraview");
         REQUIRE(output.Gmsh->Directory == "/tmp/configuration/exports/gmsh");
         REQUIRE(output.Gmsh->Version == "2.2");
         REQUIRE(output.Hdf5File == "/tmp/configuration/exports/results.h5");
-        REQUIRE(output.ExportFieldsForCouplingMatrix);
     }
     SECTION("absolute destinations are preserved") {
         source["output"] = {{"directory", "/tmp/run"},

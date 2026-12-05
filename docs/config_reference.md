@@ -70,7 +70,6 @@ Object. **Required** -- the only required section.
 | `physics_type` | string | **required** | `electrostatics`, `magnetostatics`, `magnetoquasistatics` |
 | `mesh` | string | **required** | Path; relative resolves against the config file's directory. Coordinates must be in **meters** |
 | `geometry_type` | string | `planar` | `planar`, `axisymmetric`, `3d` |
-| `analysis_type` | string | `field` | `field`, `coupling_matrix` |
 | `order` | integer | `1` | 1-10 |
 | `linear_solver` | string | `direct` (2D), `iterative` (`3d`) | `direct`, `iterative` |
 | `solver_tolerance` | number | `1e-12` | (0, 1); relative residual of the iterative solve |
@@ -137,7 +136,9 @@ reach it within `solver_max_iter` iterations stops the run with an error.
 `frequency` is **not** valid here. It belongs on each scenario; see
 [`scenarios`](#scenarios).
 
-Output is configured in the separate top-level `output` object below.
+Output is configured in the separate top-level `output` object below. What
+each solve computes is set per scenario, by
+[`analysis_type`](#scenarios); `simulation.analysis_type` is rejected.
 
 ## `output`
 
@@ -148,7 +149,6 @@ written; coupling matrices are still printed to the console.
 ```json
 "output": {
   "directory": "results",
-  "export_fields_for_coupling_matrix": false,
   "paraview": { "directory": "paraview" },
   "gmsh": { "directory": "gmsh", "version": "2.2" },
   "hdf5": { "file": "results.h5" },
@@ -162,7 +162,6 @@ written; coupling matrices are still printed to the console.
 | Key | Type | Default | Meaning |
 |-----|------|---------|---------|
 | `directory` | string | `results` | Root directory, relative to the config file |
-| `export_fields_for_coupling_matrix` | bool | `false` | Export fields for unit-excitation coupling solves in all enabled formats |
 | `paraview` | object | omitted | Enable one ParaView collection per exported scenario |
 | `paraview.directory` | string | `paraview` | Collection directory beneath the root |
 | `gmsh` | object | omitted | Enable one high-order Gmsh file per exported scenario |
@@ -179,10 +178,11 @@ The CLI `--output-directory <dir>` overrides the root, resolving relative to
 the current working directory. It does not enable formats or redirect absolute
 per-format destinations.
 
-`export_fields_for_coupling_matrix` has no effect on field analyses. For coupling analyses it
-defaults to false to avoid storing one field set per terminal and frequency.
-HDF5 still contains the mesh and coupling matrices when this switch is false.
-ParaView and Gmsh have no matrix output, so write nothing in that case.
+Every field scenario's fields are exported. A coupling scenario's are
+exported only with its `export_fields`, to avoid storing one field set per
+terminal and frequency; HDF5 still contains the mesh and coupling matrices
+without it. ParaView and Gmsh have no matrix output, so a run of coupling
+scenarios alone writes nothing to them by default.
 
 Visualization artifacts use `scenario_000000_<label>` names in solve order,
 with a sanitized, bounded scenario/terminal label. HDF5 uses the stable
@@ -219,8 +219,8 @@ Each probe writes `probes/<artifact>_<probe>.csv` beneath `output.directory`
 its coordinates and every field's components, named `<field>_x`, `_y`, `_z`
 (`_r`, `_z` in an axisymmetric model). With `hdf5` enabled the same samples
 are stored under each scenario's `probes` group. Probes follow the other
-formats in coupling analyses: they are written only with
-`export_fields_for_coupling_matrix`.
+formats for coupling scenarios: they are written only with the scenario's
+`export_fields`.
 
 ## `simulation.amr`
 
@@ -495,16 +495,43 @@ planar model cannot represent, and is rejected for `3d`.
 
 ## `scenarios`
 
-Array of objects, one per field solve. Static `coupling_matrix` analyses ignore
-these scenarios and synthesize unit-drive scenarios. MQS coupling uses their
-unique frequencies, in ascending order, and synthesizes unit-current terminal
-excitations at each frequency; prescribed excitation values are ignored.
+Array of objects: what to compute, and at which parameter point. Each
+scenario's `analysis_type` selects one of:
+
+- **`field`** (default): one solve with the scenario's `excitations`; its
+  fields are exported.
+- **`coupling_matrix`**: one solve per terminal, that terminal driven by a
+  unit excitation (1 V or 1 A) and every other at zero, assembling the
+  capacitance (electrostatics), inductance (magnetostatics) or resistance
+  and inductance (MQS) matrix. It drives the terminals itself, so it has no
+  `excitations`, and it exports its solves' fields only with `export_fields`.
+
+One run may mix both, for example a coupling sweep and a rated-current field
+solve on the same mesh:
+
+```json
+"scenarios": [
+  { "name": "Z", "analysis_type": "coupling_matrix",
+    "frequency": { "scale": "log", "start": 10, "stop": 100000, "points": 13 } },
+  { "name": "rated", "frequency": 60,
+    "excitations": [ { "terminal": "HV", "value": 100 } ] }
+]
+```
 
 | Key | Type | Required | Meaning |
 |-----|------|----------|---------|
 | `name` | string | yes | Scenario name; labels output |
-| `excitations` | array | no | Per-terminal values |
+| `analysis_type` | string | no | `field` (default) or `coupling_matrix` |
+| `excitations` | array | no | Per-terminal values; field scenarios only |
+| `export_fields` | bool | no | Export each terminal's solve (default `false`); coupling scenarios only |
 | `frequency` | number / array / object | MQS only | See below |
+
+The coupling matrices of all coupling scenarios form one frequency axis in
+the output, so no two coupling scenarios may share a frequency, and a static
+run, whose matrix depends on no scenario parameter, has at most one. Field and
+coupling scenarios may share a frequency. MQS runs its solves in ascending
+frequency, so all those at one frequency share its factorization or
+preconditioner; static runs keep the declared order.
 
 Each entry of `excitations`:
 
@@ -548,7 +575,8 @@ Sweep object keys:
 
 With `points: 1` only `start` is solved. Swept scenarios are named
 `<name>_f<n>_<frequency>Hz`. Frequency is required and positive for MQS and
-ignored by the static solvers.
+ignored by the static solvers. A swept coupling scenario computes the matrices
+at each of its frequencies.
 
 ---
 
@@ -585,6 +613,14 @@ than one at a time.
   `amr.error_fraction` in (0, 1];
   `amr.max_iterations` and `amr.error_tolerance` non-negative.
 
+**Scenarios**
+- `analysis_type` is `field` or `coupling_matrix`; `simulation.analysis_type`
+  and `output.export_fields_for_coupling_matrix` are rejected, naming their
+  replacements.
+- A coupling scenario has no `excitations` and needs at least one terminal;
+  `export_fields` is for coupling scenarios only.
+- No two coupling scenarios share a frequency; a static run has at most one.
+
 **Physics-specific**
 - MQS requires a positive frequency on every scenario.
 - `simulation.frequency` is rejected for MQS; frequency belongs on scenarios.
@@ -606,6 +642,8 @@ Rejected with a message naming the replacement:
 | `simulation.output_paraview`, `simulation.output_gmsh`, `simulation.output_hdf5` | Top-level `output` format objects |
 | `simulation.results_file`, `simulation.results_filename` | `output.hdf5.file` |
 | `simulation.results_path` | `output.directory` |
+| `simulation.analysis_type` | `analysis_type` on each scenario |
+| `output.export_fields_for_coupling_matrix` | `export_fields` on the coupling scenario |
 | `simulation.gmsh_format` | `output.gmsh.version` |
 | `boundaries` | `boundary_conditions` |
 | entity group `kind` | `dim` |

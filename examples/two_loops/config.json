@@ -1,7 +1,6 @@
 {
   "simulation": {
     "physics_type": "magnetoquasistatics",
-    "analysis_type": "coupling_matrix",
     "geometry_type": "axisymmetric",
     "mesh": "case.msh",
     "order": 2,
@@ -11,7 +10,6 @@
   },
   "output": {
     "directory": "results",
-    "export_fields_for_coupling_matrix": true,
     "gmsh": {},
     "hdf5": {}
   },
@@ -145,7 +143,9 @@
   "scenarios": [
     {
       "name": "LMatrix",
-      "frequency": 60
+      "analysis_type": "coupling_matrix",
+      "frequency": 60,
+      "export_fields": true
     }
   ]
 }

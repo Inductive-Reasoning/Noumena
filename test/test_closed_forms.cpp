@@ -119,7 +119,7 @@ json WireConfig(const std::string& physics, const std::string& conductor, double
 	return json{
 		{"simulation", {
 			{"physics_type", physics}, {"mesh", "unused.msh"}, {"order", 2},
-			{"geometry_type", "planar"}, {"analysis_type", "coupling_matrix"},
+			{"geometry_type", "planar"},
 			{"linear_solver", "direct"}, {"solver_print_level", 0}}},
 		{"entity_groups", json::array({
 			{{"name", "Wire"}, {"dim", 2}, {"attribute_ids", {1}}},
@@ -137,7 +137,7 @@ json WireConfig(const std::string& physics, const std::string& conductor, double
 			 {"conductor_type", conductor}}})},
 		{"boundary_conditions", json::array({
 			{{"name", "Outer"}, {"type", "dirichlet"}, {"entity_group", "Outer"}, {"value", 0.0}}})},
-		{"scenarios", json::array()}
+		{"scenarios", json::array({{{"name", "coupling"}, {"analysis_type", "coupling_matrix"}}})}
 	};
 }
 
@@ -225,7 +225,7 @@ json SphereMagneticConfig(const std::string& physics, double mu_r, double sigma)
 	return json{
 		{"simulation", {
 			{"physics_type", physics}, {"mesh", "unused.msh"}, {"order", 2},
-			{"geometry_type", "3d"}, {"analysis_type", "coupling_matrix"},
+			{"geometry_type", "3d"},
 			{"linear_solver", "direct"}, {"solver_print_level", 0}}},
 		{"entity_groups", json::array({
 			{{"name", "Air"}, {"dim", 3}, {"attribute_ids", {1}}},
@@ -246,7 +246,7 @@ json SphereMagneticConfig(const std::string& physics, double mu_r, double sigma)
 							{"axis", {0.0, 0.0, 1.0}}}}}})},
 		{"boundary_conditions", json::array({
 			{{"name", "Planes"}, {"type", "dirichlet"}, {"entity_group", "Planes"}, {"value", 0.0}}})},
-		{"scenarios", json::array()}
+		{"scenarios", json::array({{{"name", "coupling"}, {"analysis_type", "coupling_matrix"}}})}
 	};
 }
 
@@ -272,7 +272,6 @@ TEST_CASE("A round conductor's field and inductance match the closed form",
 	json config = WireConfig("magnetostatics", conductor, 5.8e7);
 	{
 		json field = config;
-		field["simulation"]["analysis_type"] = "field";
 		field["scenarios"] = json::array({{{"name", "I"},
 			{"excitations", json::array({{{"terminal", "Wire"}, {"value", I}}})}}});
 		mfem::Mesh copy(*mesh);
@@ -345,7 +344,7 @@ TEST_CASE("A round bar's 3D inductance matches the closed form",
 	const json config = {
 		{"simulation", {
 			{"physics_type", "magnetostatics"}, {"mesh", "unused.msh"}, {"order", 2},
-			{"geometry_type", "3d"}, {"analysis_type", "coupling_matrix"},
+			{"geometry_type", "3d"},
 			{"linear_solver", "direct"}, {"solver_print_level", 0}}},
 		{"entity_groups", json::array({
 			{{"name", "Bar"}, {"dim", 3}, {"attribute_ids", {1}}},
@@ -365,7 +364,7 @@ TEST_CASE("A round bar's 3D inductance matches the closed form",
 			 {"direction", {{"type", "electrodes"}, {"input", "Bottom"}, {"output", "Top"}}}}})},
 		{"boundary_conditions", json::array({
 			{{"name", "Walls"}, {"type", "dirichlet"}, {"entity_group", "Walls"}, {"value", 0.0}}})},
-		{"scenarios", json::array()}
+		{"scenarios", json::array({{{"name", "coupling"}, {"analysis_type", "coupling_matrix"}}})}
 	};
 	const std::string archive = "round_bar_3d.h5";
 	MagnetostaticSolver3D solver(*mesh, DecodeConfig(config, archive));
@@ -401,7 +400,7 @@ TEST_CASE("A round wire's AC impedance matches the Bessel solution",
 
 	json config = WireConfig("magnetoquasistatics", "massive", sigma);
 	config["scenarios"] = json::array({{{"name", "f"}, {"frequency", omega / Constants::TWO_PI},
-										{"excitations", json::array()}}});
+										{"analysis_type", "coupling_matrix"}}});
 	const std::string archive = "round_wire_ac.h5";
 	MagnetoquasistaticSolver solver(*mesh, DecodeConfig(config, archive));
 	solver.Setup();
@@ -479,8 +478,7 @@ TEST_CASE("A conducting tube shields an axial AC field as the closed form says",
 	const json config = {
 		{"simulation", {
 			{"physics_type", "magnetoquasistatics"}, {"mesh", "unused.mesh"}, {"order", 3},
-			{"geometry_type", "axisymmetric"}, {"analysis_type", "field"},
-			{"linear_solver", "direct"}, {"solver_print_level", 0}}},
+			{"geometry_type", "axisymmetric"}, {"linear_solver", "direct"}, {"solver_print_level", 0}}},
 		{"entity_groups", json::array({
 			{{"name", "Air"}, {"dim", 2}, {"attribute_ids", {1}}},
 			{{"name", "Tube"}, {"dim", 2}, {"attribute_ids", {2}}},
@@ -553,7 +551,7 @@ TEST_CASE("A dielectric sphere in a uniform field matches the closed form",
 		return json{
 			{"simulation", {
 				{"physics_type", "electrostatics"}, {"mesh", "unused.msh"}, {"order", 2},
-				{"geometry_type", "3d"}, {"analysis_type", analysis},
+				{"geometry_type", "3d"},
 				{"solver_tolerance", 1e-12}, {"solver_print_level", 0}}},
 			{"entity_groups", json::array({
 				{{"name", "Air"}, {"dim", 3}, {"attribute_ids", {1, 3}}},
@@ -570,8 +568,10 @@ TEST_CASE("A dielectric sphere in a uniform field matches the closed form",
 				{{"name", "Top"}, {"quantity", "voltage"}, {"entity_group", "Top"}}})},
 			{"boundary_conditions", json::array({
 				{{"name", "Bottom"}, {"type", "dirichlet"}, {"entity_group", "Bottom"}, {"value", 0.0}}})},
-			{"scenarios", json::array({{{"name", "V0"},
-				{"excitations", json::array({{{"terminal", "Top"}, {"value", V0}}})}}})}
+			{"scenarios", analysis == "coupling_matrix"
+				? json::array({{{"name", "C"}, {"analysis_type", "coupling_matrix"}}})
+				: json::array({{{"name", "V0"},
+					{"excitations", json::array({{{"terminal", "Top"}, {"value", V0}}})}}})}
 		};
 	};
 	auto capacitance = [&](double eps) {
@@ -634,7 +634,6 @@ TEST_CASE("A permeable sphere in a uniform field matches the closed form",
 	};
 	for (const double mu : { 1.0, mu_r }) {
 		json config = SphereMagneticConfig("magnetostatics", mu, 0.0);
-		config["simulation"]["analysis_type"] = "field";
 		config["scenarios"] = json::array({{{"name", "I"},
 			{"excitations", json::array({{{"terminal", "Coil"}, {"value", I}}})}}});
 		mfem::Mesh copy(*mesh);
@@ -683,7 +682,7 @@ TEST_CASE("A conducting sphere in a uniform AC field matches the closed form",
 	auto impedance = [&](double s) {
 		json config = SphereMagneticConfig("magnetoquasistatics", 1.0, s);
 		config["scenarios"] = json::array({{{"name", "f"}, {"frequency", omega / Constants::TWO_PI},
-											{"excitations", json::array()}}});
+											{"analysis_type", "coupling_matrix"}}});
 		mfem::Mesh copy(*mesh);
 		const std::string archive = "conducting_sphere.h5";
 		MagnetoquasistaticSolver3D solver(copy, DecodeConfig(config, archive));

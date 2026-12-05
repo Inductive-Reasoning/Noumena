@@ -15,12 +15,19 @@
 #include "enums.hpp"      // PhysicsType, GeometryType
 #include "constants.hpp"  // Constants::DEFAULT_SOLVER_*
 
-// What computation a run performs.
-//   Field          - solve the prescribed Scenarios as-is and save fields.
-//   CouplingMatrix - auto-generate unit scenarios (drive i = 1, rest = 0) from
-//                    Terminals to assemble a C (electrostatic) or L
-//                    (magnetostatic) matrix. Prescribed Scenarios are ignored.
+// What computation a scenario performs.
+//   Field          - one solve with the scenario's excitations; save its fields.
+//   CouplingMatrix - one solve per terminal, that terminal driven by a unit
+//                    excitation and every other at zero, to assemble a C
+//                    (electrostatic), L (magnetostatic) or R and L
+//                    (magnetoquasistatic) matrix at the scenario's frequency.
 enum class AnalysisType { Field, CouplingMatrix };
+
+// AnalysisType -> its JSON string ("scenarios[].analysis_type"), also written
+// to the HDF5 scenario groups.
+inline const char* ToString(AnalysisType a) {
+	return a == AnalysisType::CouplingMatrix ? "coupling_matrix" : "field";
+}
 
 // The across/through quantity a terminal imposes. Room to grow: Charge, Flux.
 enum class Quantity { Voltage, Current };
@@ -146,12 +153,15 @@ struct BoundaryCondition {
 		: Type(t), EntityGroupName(g), Value(v), RobinCoeff(rc) {}
 };
 
-// One solve: a parameter point plus per-terminal excitations.
-// A terminal omitted from Excitations defaults to zero of its quantity
-// (grounded for Voltage, open for Current).
+// A parameter point and what to compute there. A field scenario prescribes
+// per-terminal excitations; a terminal omitted from Excitations defaults to
+// zero of its quantity (grounded for Voltage, open for Current). A coupling
+// scenario drives the terminals itself and has no excitations.
 struct Scenario {
+	::AnalysisType AnalysisType = ::AnalysisType::Field;
 	double Frequency = 0.0; // Hz; required and positive for MQS, ignored by ES/MS
 	std::vector<Excitation> Excitations;
+	bool ExportFields = false; // coupling only: also export each terminal's solve
 };
 
 // Adaptive mesh refinement (AMR) controls. Parsed from the optional
@@ -189,14 +199,12 @@ struct OutputSettings {
 	std::optional<std::filesystem::path> Hdf5File;
 	std::filesystem::path ProbeDirectory;  // CSV files; beneath Directory
 	std::vector<Probe> Probes;
-	bool ExportFieldsForCouplingMatrix = false;
 };
 
 struct ProblemConfig {
 	int Order = 1;
 	::PhysicsType  PhysicsType  = ::PhysicsType::Electrostatics;
 	::GeometryType GeometryType = ::GeometryType::Planar;
-	::AnalysisType AnalysisType = ::AnalysisType::Field;
 
 	double SolverTolerance  = Constants::DEFAULT_SOLVER_TOLERANCE;
 	int    SolverMaxIter    = Constants::DEFAULT_SOLVER_MAX_ITER;
@@ -216,6 +224,14 @@ struct ProblemConfig {
 	std::map<std::string, Terminal> Terminals;
 	std::vector<BoundaryCondition> BoundaryConditions;
 	std::vector<std::pair<std::string, Scenario>> Scenarios;
+
+	// Whether any scenario assembles a coupling matrix.
+	bool HasCouplingScenario() const {
+		for (const auto& [name, scenario] : Scenarios) {
+			if (scenario.AnalysisType == ::AnalysisType::CouplingMatrix) return true;
+		}
+		return false;
+	}
 
 	// The mesh dimension geometry_type implies (validated against the mesh).
 	int MeshDimension() const { return GeometryType == ::GeometryType::Cartesian3D ? 3 : 2; }

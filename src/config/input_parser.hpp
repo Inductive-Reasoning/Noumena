@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 #include "../core/constants.hpp"
 #include "../core/problem_config.hpp"
+#include "frequency_sweep.hpp"
 #include "../parallel/mpi_runtime.hpp"
 #include <fstream>
 #include <iostream>
@@ -86,7 +87,6 @@ private:
 		prob_config.Order = GetOrder();
 		prob_config.PhysicsType = GetPhysicsType();
 		prob_config.GeometryType = GetGeometryType();
-		prob_config.AnalysisType = GetAnalysisType();
 		prob_config.MeshPath = GetMeshPath();
         prob_config.Output = GetOutputSettings();
 
@@ -244,13 +244,6 @@ private:
                           {"3d",           ::GeometryType::Cartesian3D}});
     }
 
-    // "simulation.analysis_type": field | coupling_matrix.
-    [[nodiscard]] ::AnalysisType GetAnalysisType() const {
-        return ParseEnum(Sim(), "analysis_type", ::AnalysisType::Field,
-                         {{"field",           ::AnalysisType::Field},
-                          {"coupling_matrix", ::AnalysisType::CouplingMatrix}});
-    }
-
     // Range checking lives in ConfigValidator; the parser only reads the value.
     [[nodiscard]] int GetOrder() const {
         return Get(Sim(), "order", 1);
@@ -269,7 +262,6 @@ private:
             return (path.is_absolute() ? path : parent / path).lexically_normal();
         };
         output.Directory = resolve(config_dir, Get(settings, "directory", std::string("results")));
-        output.ExportFieldsForCouplingMatrix = Get(settings, "export_fields_for_coupling_matrix", false);
         for (const char* format : {"paraview", "gmsh", "hdf5"}) {
             const auto target = settings.find(format);
             if (target == settings.end()) continue;
@@ -531,7 +523,7 @@ private:
     }
 
     // --------------------------------------------------------
-    // Scenarios (one solve each: parameters + per-terminal excitations)
+    // Scenarios (a field solve or a coupling matrix at a parameter point)
     // --------------------------------------------------------
     static std::string SweepScenarioName(const std::string& base_name,
                                          int point,
@@ -567,6 +559,8 @@ private:
         return scenario;
     }
 
+    // A scenario with an array or sweep of frequencies becomes one scenario
+    // per frequency, named by SweepScenarioName.
     std::vector<std::pair<std::string, Scenario>> GetScenarios() const {
         std::vector<std::pair<std::string, Scenario>> scenarios;
 
@@ -575,52 +569,27 @@ private:
             for (const auto& sc : config["scenarios"]) {
                 const std::string name = sc.value("name", "");
                 Scenario scenario = ParseScenarioExcitations(sc);
+                scenario.AnalysisType = ParseEnum(sc, "analysis_type", ::AnalysisType::Field,
+                    {{"field",           ::AnalysisType::Field},
+                     {"coupling_matrix", ::AnalysisType::CouplingMatrix}});
+                scenario.ExportFields = Get(sc, "export_fields", false);
 
                 if (!is_mqs || !sc.contains("frequency")) {
                     scenarios.emplace_back(name, std::move(scenario));
                     continue;
                 }
-
                 const auto& frequency = sc["frequency"];
+                const std::vector<double> frequencies = ScenarioFrequencies(frequency);
                 if (frequency.is_number()) {
-                    scenario.Frequency = frequency.get<double>();
+                    scenario.Frequency = frequencies.front();
                     scenarios.emplace_back(name, std::move(scenario));
                     continue;
                 }
-                else if (frequency.is_array()) {
-					for (size_t i = 0; i < frequency.size(); ++i) {
-						Scenario point_scenario = scenario;
-						point_scenario.Frequency = frequency[i].get<double>();
-						scenarios.emplace_back(
-							SweepScenarioName(name, static_cast<int>(i), point_scenario.Frequency),
-							std::move(point_scenario));
-					}
-					continue;
-                }
-
-                const std::string scale = frequency.at("scale").get<std::string>();
-                const double start = frequency.at("start").get<double>();
-                const double stop = frequency.at("stop").get<double>();
-                const int points = frequency.at("points").get<int>();
-                const double log_start = std::log(start);
-                const double log_stop = std::log(stop);
-
-                for (int i = 0; i < points; ++i) {
+                for (size_t i = 0; i < frequencies.size(); ++i) {
                     Scenario point_scenario = scenario;
-                    if (points == 1) {
-                        point_scenario.Frequency = start;
-                    }
-                    else if (i == points - 1) {
-                        point_scenario.Frequency = stop;
-                    }
-                    else {
-                        const double fraction = static_cast<double>(i) / (points - 1);
-                        point_scenario.Frequency = scale == "log"
-                            ? std::exp(log_start + fraction * (log_stop - log_start))
-                            : start + fraction * (stop - start);
-                    }
+                    point_scenario.Frequency = frequencies[i];
                     scenarios.emplace_back(
-                        SweepScenarioName(name, i, point_scenario.Frequency),
+                        SweepScenarioName(name, static_cast<int>(i), frequencies[i]),
                         std::move(point_scenario));
                 }
             }

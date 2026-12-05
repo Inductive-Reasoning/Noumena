@@ -247,11 +247,16 @@ inline json MakeAnnulusConfig(const AnnulusSpec& spec, bool three_d, int order,
 	}
 	groups.push_back({{"name", "Air"}, {"dim", three_d ? 3 : 2}, {"attribute_ids", air}});
 	regions.push_back({{"name", "Air"}, {"entity_group", "Air"}, {"material", "Air"}});
+	// A static coupling run is one coupling scenario; a time-harmonic run's
+	// scenarios carry frequencies, so its callers supply them.
+	json scenarios = json::array();
+	if (analysis == "coupling_matrix" && physics != "magnetoquasistatics") {
+		scenarios.push_back({{"name", "coupling"}, {"analysis_type", "coupling_matrix"}});
+	}
 	return json{
 		{"simulation", {
 			{"physics_type", physics}, {"mesh", "unused.mesh"}, {"order", order},
-			{"geometry_type", three_d ? "3d" : "axisymmetric"},
-			{"analysis_type", analysis}, {"linear_solver", "direct"}
+			{"geometry_type", three_d ? "3d" : "axisymmetric"}, {"linear_solver", "direct"}
 		}},
 		{"entity_groups", groups},
 		{"regions", regions},
@@ -261,7 +266,7 @@ inline json MakeAnnulusConfig(const AnnulusSpec& spec, bool three_d, int order,
 		{"terminals", terminals},
 		{"boundary_conditions", json::array({
 			{{"name", "Walls"}, {"type", "dirichlet"}, {"entity_group", "Walls"}, {"value", 0.0}}})},
-		{"scenarios", json::array()}
+		{"scenarios", scenarios}
 	};
 }
 

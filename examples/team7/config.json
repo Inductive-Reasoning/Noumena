@@ -4,7 +4,6 @@
     "mesh": "team7.msh",
     "order": 2,
     "geometry_type": "3d",
-    "analysis_type": "field",
     "linear_solver": "iterative",
     "solver_tolerance": 1e-08,
     "solver_max_iter": 2000,

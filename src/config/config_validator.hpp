@@ -13,8 +13,11 @@
 #include <stdexcept>
 #include <functional>
 #include <filesystem>
+#include <iomanip>
+#include <sstream>
 #include <nlohmann/json.hpp>
 #include "mfem.hpp"
+#include "frequency_sweep.hpp"
 
 using json = nlohmann::json;
 
@@ -114,9 +117,12 @@ private:
             return;
         }
         for (const auto& item : output.items()) {
-            if (item.key() != "directory" && item.key() != "export_fields_for_coupling_matrix" &&
-                item.key() != "paraview" && item.key() != "gmsh" && item.key() != "hdf5" &&
-                item.key() != "probes") {
+            if (item.key() == "export_fields_for_coupling_matrix") {
+                AddError("output." + item.key(),
+                    "Unsupported field; set 'export_fields' on the coupling_matrix scenario");
+            }
+            else if (item.key() != "directory" && item.key() != "paraview" &&
+                item.key() != "gmsh" && item.key() != "hdf5" && item.key() != "probes") {
                 AddError("output." + item.key(), "Unknown output setting");
             }
         }
@@ -135,7 +141,6 @@ private:
             }
         };
         check_path(output, "directory", "output.directory", false);
-        CheckFieldType(output, "export_fields_for_coupling_matrix", "output.export_fields_for_coupling_matrix", ExpectedType::Boolean);
         for (const std::string format : {"paraview", "gmsh", "hdf5"}) {
             if (!output.contains(format)) continue;
             const auto& target = output[format];
@@ -174,7 +179,6 @@ private:
             const auto& sim = config["simulation"];
             CheckFieldType(sim, "physics_type", "simulation.physics_type", ExpectedType::String);
             CheckFieldType(sim, "geometry_type", "simulation.geometry_type", ExpectedType::String);
-            CheckFieldType(sim, "analysis_type", "simulation.analysis_type", ExpectedType::String);
             CheckFieldType(sim, "linear_solver", "simulation.linear_solver", ExpectedType::String);
             CheckFieldType(sim, "mesh", "simulation.mesh", ExpectedType::String);
             CheckFieldType(sim, "order", "simulation.order", ExpectedType::Integer);
@@ -191,6 +195,10 @@ private:
             }
             if (sim.contains("type")) {
                 AddError("simulation.type", "Unsupported field; use 'physics_type'");
+            }
+            if (sim.contains("analysis_type")) {
+                AddError("simulation.analysis_type",
+                    "Unsupported field; set 'analysis_type' on each scenario");
             }
             for (const std::string key : {"output_paraview", "output_gmsh", "output_hdf5",
                                          "gmsh_format", "results_path", "results_file", "results_filename", "output"}) {
@@ -273,6 +281,8 @@ private:
 
         CheckObjectArrayTypes(config, "scenarios", [&](const json& scenario, const std::string& prefix) {
             CheckFieldType(scenario, "name", prefix + ".name", ExpectedType::String);
+            CheckFieldType(scenario, "analysis_type", prefix + ".analysis_type", ExpectedType::String);
+            CheckFieldType(scenario, "export_fields", prefix + ".export_fields", ExpectedType::Boolean);
             CheckFieldType(scenario, "excitations", prefix + ".excitations", ExpectedType::Array);
             if (scenario.contains("frequency")) {
                 const auto& frequency = scenario["frequency"];
@@ -389,12 +399,6 @@ private:
             }
         }
 
-        if (sim.contains("analysis_type")) {
-            std::string a = sim["analysis_type"];
-            if (a != "field" && a != "coupling_matrix") {
-                AddError("simulation.analysis_type", "Invalid analysis_type '" + a + "'. Must be 'field' or 'coupling_matrix'");
-            }
-        }
 
         // Optional fields with validation
         if (sim.contains("order")) {
@@ -1175,9 +1179,42 @@ private:
         }
 
         std::set<std::string> scenario_names;
+        // Coupling scenarios share one matrix per frequency (one in all for
+        // the static physics), so no two may compute the same one.
+        std::set<double> coupling_frequencies;
+        int static_coupling_scenarios = 0;
         for (size_t i = 0; i < scenarios.size(); ++i) {
             const auto& sc = scenarios[i];
             std::string prefix = "scenarios[" + std::to_string(i) + "]";
+            const std::size_t errors_before = errors.size();
+
+            bool coupling = false;
+            if (sc.contains("analysis_type") && sc["analysis_type"].is_string()) {
+                const std::string analysis = sc["analysis_type"];
+                coupling = analysis == "coupling_matrix";
+                if (!coupling && analysis != "field") {
+                    AddError(prefix + ".analysis_type", "Invalid analysis_type '" + analysis +
+                        "'. Must be 'field' or 'coupling_matrix'");
+                }
+            }
+            if (sc.contains("export_fields") && !coupling) {
+                AddError(prefix + ".export_fields", "Applies only to coupling_matrix scenarios; "
+                    "a field scenario's fields are always exported");
+            }
+            if (coupling) {
+                if (terminal_names.empty()) {
+                    AddError(prefix + ".analysis_type",
+                        "A coupling_matrix scenario needs at least one terminal");
+                }
+                if (sc.contains("excitations")) {
+                    AddError(prefix + ".excitations", "A coupling_matrix scenario drives each "
+                        "terminal in turn itself; remove 'excitations'");
+                }
+                if (!is_mqs && ++static_coupling_scenarios == 2) {
+                    AddError(prefix + ".analysis_type", "A static coupling matrix depends on no "
+                        "scenario parameter; declare one coupling_matrix scenario");
+                }
+            }
 
             if (!sc.contains("name") || sc["name"].get<std::string>().empty()) {
                 AddError(prefix + ".name", "Missing required field 'name'");
@@ -1251,9 +1288,19 @@ private:
                         }
                     }
                 }
+                if (coupling && sc.contains("frequency") && errors.size() == errors_before) {
+                    for (const double frequency : ScenarioFrequencies(sc["frequency"])) {
+                        if (!coupling_frequencies.insert(frequency).second) {
+                            std::ostringstream hz;
+                            hz << std::setprecision(17) << frequency;
+                            AddError(prefix + ".frequency", "A coupling_matrix scenario already "
+                                "computes the matrix at " + hz.str() + " Hz");
+                        }
+                    }
+                }
             }
 
-            if (!sc.contains("excitations")) {
+            if (coupling || !sc.contains("excitations")) {
                 continue;
             }
             if (!sc["excitations"].is_array()) {

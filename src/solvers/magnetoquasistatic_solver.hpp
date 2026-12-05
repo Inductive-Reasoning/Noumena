@@ -31,8 +31,6 @@
 #include "../linalg/complex_direct_solver.hpp"
 
 class MagnetoquasistaticSolver : public MagneticSolver {
-    enum class ImprintMode { Field, CouplingPerturbation };
-
     double frequency = 0.0;
     mfem::real_t omega = 0.0;
     
@@ -357,14 +355,17 @@ public:
         port_operator->SetOmega(omega);
     }
 
-    void ImprintScenario(const Scenario& sc, ImprintMode mode) {
+    // A coupling column is the response to its terminal alone, so it leaves
+    // out the boundary data a field scenario imprints.
+    void ImprintScenario(const Scenario& sc) {
+        const bool background = sc.AnalysisType == AnalysisType::Field;
         ActivateFrequency(sc);
         *A = 0.0;
 
         // Re-apply non-zero essential BC values on this mesh's A.
         // ess_tdof values are lifted into the RHS by FormLinearSystem at solve time,
         // so they must be set AFTER the *A = 0.0 reset, every scenario.
-        if (mode == ImprintMode::Field) {
+        if (background) {
             ForEachNonzeroDirichlet([&](mfem::Array<int>& marker, double value) {
                 mfem::ConstantCoefficient c_re(value);
                 mfem::ConstantCoefficient c_im(0.0);
@@ -394,7 +395,7 @@ public:
         for (int d = 0; d < port_operator->Layout().NDofs(); ++d) {
             b.ReMesh(d) += b_re[d];
             b.ImMesh(d) += b_im[d];
-            if (mode == ImprintMode::Field) {
+            if (background) {
                 b.ReMesh(d) += neumann_rhs[d];
             }
         }
@@ -420,43 +421,26 @@ public:
         LiftEssentialInto(*x_combined);
     }
 
-    // Solve + save on the CURRENT mesh/operators. Field analysis performs one
-    // solve per prescribed scenario. Coupling analysis uses each unique frequency
-    // and synthesizes one unit-current solve per terminal.
+    // Solve + save on the CURRENT mesh/operators: one solve per field
+    // scenario, and one unit-current solve per terminal for each coupling
+    // scenario. The solves run in ascending frequency, so all those at one
+    // frequency share its factorization or preconditioner.
     void RunOnCurrentMesh() override {
-        PrepareAnalysis();
-
-        if (config.AnalysisType == AnalysisType::Field) {
-            for (const auto& [name, scenario] : config.Scenarios) {
-                auto operation = Reporter().Start("scenario '" + name + "'");
-                ImprintScenario(scenario, ImprintMode::Field);
-                SolveSystem();
-                AccumulateScenarioError();
-                const std::vector<RegionLoss> losses = ComputeRegionLosses();
-                ReportRegionLosses(losses);
-                SaveScenario(name, scenario, {}, losses);
+        coupling_results.clear();
+        for (const SolveStep& step : PlanSolvesByFrequency()) {
+            auto operation = Reporter().Start(step.Label());
+            if (step.Column == 0) { BeginCouplingPoint(step.Drive.Frequency); }
+            ImprintScenario(step.Drive);
+            SolveSystem();
+            AccumulateScenarioError();
+            if (step.IsCoupling()) {
+                GatherCouplingColumn(step.Column);
+                SaveScenario(step);
+                continue;
             }
-            return;
-        }
-
-        std::map<double, std::string> frequency_points;
-        for (const auto& [name, scenario] : config.Scenarios) {
-            frequency_points.emplace(scenario.Frequency, name);
-        }
-        for (const auto& [point_frequency, point_name] : frequency_points) {
-            BeginCouplingPoint(point_frequency);
-            for (const auto& [term_name, term] : config.Terminals) {
-                Scenario column;
-                column.Frequency = point_frequency;
-                column.Excitations.push_back({ term_name, 1.0 });
-                auto operation = Reporter().Start(
-                    "scenario '" + point_name + "', terminal '" + term_name + "'");
-                ImprintScenario(column, ImprintMode::CouplingPerturbation);
-                SolveSystem();
-                AccumulateScenarioError();
-                GatherCouplingColumn(column);
-                SaveScenario(point_name, column, term_name);
-            }
+            const std::vector<RegionLoss> losses = ComputeRegionLosses();
+            ReportRegionLosses(losses);
+            SaveScenario(step, losses);
         }
     }
 
@@ -656,14 +640,9 @@ public:
 		return fields;
 	}
 
-	void GatherCouplingColumn(const Scenario& sc) {
-        MFEM_VERIFY(sc.Excitations.size() == 1,
-            "MQS coupling scenarios must drive exactly one terminal.");
-        const auto driven = config.Terminals.find(sc.Excitations.front().TerminalName);
-        MFEM_VERIFY(driven != config.Terminals.end(),
-            "MQS coupling scenario references an unknown terminal.");
-        const int column = static_cast<int>(std::distance(config.Terminals.begin(), driven));
-
+	// The impedance column of the terminal the just-solved coupling column
+	// drives, into the current coupling point.
+	void GatherCouplingColumn(int column) {
         ImpedancePoint& point = coupling_results.back();
         int massive_port = 0;
         int row = 0;
@@ -684,18 +663,6 @@ public:
         }
 	}
 
-	void PrepareAnalysis() {
-		if (config.AnalysisType == AnalysisType::CouplingMatrix) {
-            for (const auto& [term_name, term] : config.Terminals) {
-                MFEM_VERIFY(term.DriveQuantity == Quantity::Current,
-                    "MQS CouplingMatrix terminal '" + term_name +
-                    "' must be a Current terminal.");
-            }
-
-            coupling_results.clear();
-		}
-	}
-
     void BeginCouplingPoint(double point_frequency) {
         const int n = static_cast<int>(config.Terminals.size());
         ImpedancePoint point;
@@ -709,7 +676,7 @@ public:
 
     void SaveAnalysisResults() override
 	{
-		if (config.AnalysisType == AnalysisType::CouplingMatrix) {
+		if (config.HasCouplingScenario()) {
 			WriteImpedanceSeries(coupling_results);
 		}
 	}
