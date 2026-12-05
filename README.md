@@ -303,18 +303,18 @@ A sweep uses an inclusive linear or logarithmic range:
 ```
 
 `points` includes both endpoints; with `points: 1`, only `start` is solved.
-Field analyses write one result per expanded point. For MQS
-`coupling_matrix` analyses, the solver writes one matrix pair per unique frequency
-to the archive selected by `output.hdf5`. The `Inductance` and `Resistance` groups
-share a sorted numeric frequency axis. See [the schema and C# indexing
-example](docs/coupling_hdf5.md).
+A field scenario writes one result per expanded point. A scenario with
+`"analysis_type": "coupling_matrix"` instead drives each terminal in turn and
+writes one matrix pair per frequency to the archive selected by `output.hdf5`;
+it has no excitations. The `Inductance` and `Resistance` groups share a sorted
+numeric frequency axis. Field and coupling scenarios may be mixed in one run.
+See [the schema and C# indexing example](docs/coupling_hdf5.md).
 
 Enable result formats in a top-level block:
 
 ```json
 "output": {
   "directory": "results",
-  "export_fields_for_coupling_matrix": false,
   "paraview": {},
   "gmsh": {"version": "2.2"},
   "hdf5": {"file": "results.h5"}
@@ -322,9 +322,10 @@ Enable result formats in a top-level block:
 ```
 
 Omitted formats are disabled. The HDF5 archive holds the final mesh, scenario
-fields, and coupling matrices. Coupling fields are disabled by default to keep
-matrix runs compact; set `export_fields_for_coupling_matrix` to true to export every unit-drive
-field in all enabled formats. Relative format paths resolve beneath the root.
+fields, and coupling matrices. A coupling scenario's fields are not exported by
+default, to keep matrix runs compact; set its `export_fields` to true to export
+every unit-drive field in all enabled formats. Relative format paths resolve
+beneath the root.
 
 ### Documentation
 

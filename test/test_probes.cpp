@@ -45,7 +45,7 @@ json LayersConfig(const fs::path& directory, json probes) {
 	return json{
 		{"simulation", {
 			{"physics_type", "electrostatics"}, {"mesh", "unused.mesh"}, {"order", 1},
-			{"geometry_type", "planar"}, {"analysis_type", "field"}, {"linear_solver", "direct"}
+			{"geometry_type", "planar"}, {"linear_solver", "direct"}
 		}},
 		{"output", {{"directory", directory.string()}, {"probes", probes}, {"hdf5", json::object()}}},
 		{"entity_groups", json::array({

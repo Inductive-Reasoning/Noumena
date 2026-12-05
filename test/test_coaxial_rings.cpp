@@ -92,7 +92,7 @@ json RingsConfig(bool three_d, const std::string& physics, Wall wall,
 			{"physics_type", physics},
 			{"mesh", DataFile(three_d ? "coaxial_rings.msh" : "coaxial_rings_axi.msh")},
 			{"order", order}, {"geometry_type", three_d ? "3d" : "axisymmetric"},
-			{"analysis_type", "coupling_matrix"}, {"linear_solver", "direct"}
+			{"linear_solver", "direct"}
 		}},
 		{"entity_groups", groups},
 		{"regions", regions},
@@ -101,7 +101,7 @@ json RingsConfig(bool three_d, const std::string& physics, Wall wall,
 			{{"name", "Copper"}, {"properties", {{"mu_r", 1.0}, {"sigma", kCopper}}}}})},
 		{"terminals", terminals},
 		{"boundary_conditions", bcs},
-		{"scenarios", json::array()}
+		{"scenarios", json::array({{{"name", "coupling"}, {"analysis_type", "coupling_matrix"}}})}
 	};
 }
 
@@ -208,7 +208,7 @@ TEST_CASE("Axisymmetric MQS rings reach the DC limit",
 	auto mqs = [&](Wall wall) {
 		json config = RingsConfig(false, "magnetoquasistatics", wall, massive, 3);
 		config["scenarios"] = json::array({{{"name", "DC"}, {"frequency", 1e-3},
-											{"excitations", json::array()}}});
+											{"analysis_type", "coupling_matrix"}}});
 		return Solve<MagnetoquasistaticSolver>(config);
 	};
 	const Coupling tangent = mqs(Wall::FluxTangent), normal = mqs(Wall::FluxNormal);

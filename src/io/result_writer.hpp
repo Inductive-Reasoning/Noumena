@@ -24,10 +24,11 @@ public:
 		probes_ = std::make_unique<ProbeSampler>(mesh_, config_);
 	}
 
+	// Whether any output takes fields. Which solves export them is the
+	// scenario's choice (PhysicsSolver::SolveStep::ExportFields).
 	bool WantsFields() const {
-		return (config_.AnalysisType != AnalysisType::CouplingMatrix || config_.Output.ExportFieldsForCouplingMatrix)
-			&& (config_.Output.ParaviewDirectory || config_.Output.Gmsh || config_.Output.Hdf5File
-				|| !config_.Output.Probes.empty());
+		return config_.Output.ParaviewDirectory || config_.Output.Gmsh || config_.Output.Hdf5File
+			|| !config_.Output.Probes.empty();
 	}
 
 	void WriteScenario(const std::string& name, const Scenario& scenario,

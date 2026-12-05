@@ -157,7 +157,7 @@ Try:
 
 ## Advanced: Inductance Calculation
 
-Set `"analysis_type": "coupling_matrix"` to get the inductance from the flux
+Add a scenario `{"name": "L", "analysis_type": "coupling_matrix"}` to get the inductance from the flux
 linkage of a unit-current solve, `L = lambda / I` (for a single winding this
 equals the energy form `2U / I²`). With the terminal's `turns` set, I is the
 current in each turn and the reported value is the inductance of the whole

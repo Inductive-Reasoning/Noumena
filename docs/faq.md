@@ -87,8 +87,8 @@ The asymmetry is worth internalizing:
 | Exported field values | **Yes** | Scale linearly with the drive |
 
 In short: anything linear-and-ratiometric is safe; anything absolute and
-quadratic is not. A `coupling_matrix` run is immune. A `field` run that reports
-losses is not.
+quadratic is not. A `coupling_matrix` scenario is immune. A `field` scenario
+that reports losses is not.
 
 ## Why is my axisymmetric loss off by a factor of 2*pi*r?
 

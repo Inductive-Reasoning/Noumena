@@ -4,7 +4,6 @@
     "mesh": "team15-2.msh",
     "order": 2,
     "geometry_type": "3d",
-    "analysis_type": "coupling_matrix",
     "linear_solver": "iterative",
     "solver_tolerance": 1e-08,
     "solver_max_iter": 3000,
@@ -104,13 +103,8 @@
   "scenarios": [
     {
       "name": "7000Hz",
-      "frequency": 7000.0,
-      "excitations": [
-        {
-          "terminal": "Coil",
-          "value": 1.0
-        }
-      ]
+      "analysis_type": "coupling_matrix",
+      "frequency": 7000.0
     }
   ]
 }

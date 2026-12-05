@@ -20,11 +20,9 @@ public:
 	Hdf5ResultsWriter(const std::filesystem::path& path, mfem::Mesh& mesh,
 		const ProblemConfig& config)
 		: file_(Open(path)), mesh_(mesh), order_(config.Order) {
-		file_.createAttribute("schema_version", 2);
+		file_.createAttribute("schema_version", 3);
 		file_.createAttribute("physics_type", std::string(ToString(config.PhysicsType)));
 		file_.createAttribute("geometry_type", std::string(ToString(config.GeometryType)));
-		file_.createAttribute("analysis_type", std::string(
-			config.AnalysisType == AnalysisType::CouplingMatrix ? "coupling_matrix" : "field"));
 		auto mesh_group = file_.createGroup("mesh");
 		mesh_group.createAttribute("dimension", mesh.Dimension());
 		mesh_group.createAttribute("space_dimension", mesh.SpaceDimension());
@@ -59,6 +57,7 @@ public:
 		if (!file_.exist("scenarios")) file_.createGroup("scenarios");
 		auto group = file_.getGroup("scenarios").createGroup(id);
 		group.createAttribute("name", name);
+		group.createAttribute("analysis_type", std::string(ToString(scenario.AnalysisType)));
 		group.createAttribute("mesh", std::string("/mesh"));
 		if (scenario.Frequency > 0.0) group.createAttribute("frequency_hz", scenario.Frequency);
 		if (!driven_terminal.empty()) group.createAttribute("driven_terminal", driven_terminal);

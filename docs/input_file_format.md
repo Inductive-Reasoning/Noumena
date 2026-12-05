@@ -219,10 +219,12 @@ the whole winding.
 
 ### 3.7 `scenarios`
 
-Array of solves. Ignored when `analysis_type` is `coupling_matrix`, which
-synthesizes its own unit-drive scenarios. Each scenario has a `name`, an
-optional list of `excitations` (a `terminal`, a `value` and, for MQS, an
-optional `phase` in degrees), and for MQS a `frequency`. Full listing: [`scenarios`](config_reference.md#scenarios).
+Array of what to compute. Each scenario has a `name`, an `analysis_type`
+(`field` by default, or `coupling_matrix`; see section 4) and, for MQS, a
+`frequency`. A field scenario has an optional list of `excitations` (a
+`terminal`, a `value` and, for MQS, an optional `phase` in degrees); a
+coupling scenario drives the terminals itself. One run may mix the two. Full
+listing: [`scenarios`](config_reference.md#scenarios).
 
 **A terminal omitted from `excitations` defaults to zero** of its quantity:
 grounded for voltage, open for current. Omission is meaningful, not an error.
@@ -253,14 +255,16 @@ positive for MQS and ignored by the static solvers. Full listing:
 
 ## 4. Analysis types
 
+Each scenario chooses what it computes with `analysis_type`.
+
 ### `field`
 
-Solves the prescribed scenarios and writes the resulting fields.
+Solves the scenario with its excitations and writes the resulting fields.
 
 ### `coupling_matrix`
 
-Ignores prescribed scenarios. Drives each terminal in turn to unit value with all
-others held at zero, and assembles the terminal-by-terminal matrix:
+Drives each terminal in turn to unit value with all others held at zero, and
+assembles the terminal-by-terminal matrix:
 
 | Physics | Matrix | Unit |
 |---------|--------|------|
@@ -268,8 +272,10 @@ others held at zero, and assembles the terminal-by-terminal matrix:
 | Magnetostatics | Inductance | H |
 | MQS | Resistance + inductance, per frequency point | Ohm, H |
 
-Rows and columns follow the terminal definition order. For MQS, each scenario
-supplies a frequency point and a separate labeled R/L pair is written per point.
+Rows and columns follow the terminals' name order. For MQS, the scenario's
+frequency (or each frequency of a sweep) is a point, and a separate labeled
+R/L pair is written per point. A coupling scenario's fields are exported only
+if it sets `export_fields`.
 
 ---
 
@@ -312,12 +318,10 @@ grounded far-field boundary.
 	"physics_type": "electrostatics",
 	"geometry_type": "axisymmetric",
 	"mesh": "capacitor.mesh",
-	"order": 2,
-	"analysis_type": "coupling_matrix"
+	"order": 2
   },
   "output": {
 	"directory": "results",
-	"export_fields_for_coupling_matrix": true,
 	"paraview": {},
 	"hdf5": {}
   },
@@ -347,20 +351,22 @@ grounded far-field boundary.
   "terminals": [
 	{ "name": "Top",    "quantity": "voltage", "entity_group": "TopPlate" },
 	{ "name": "Bottom", "quantity": "voltage", "entity_group": "BottomPlate" }
+  ],
+
+  "scenarios": [
+	{ "name": "C", "analysis_type": "coupling_matrix", "export_fields": true }
   ]
 }
 ```
 
-Note what is *absent*: no `scenarios`, because `coupling_matrix` synthesizes
-them. Switching to `"analysis_type": "field"` would require adding:
+Note what is *absent*: no `excitations`, because the coupling scenario drives
+each terminal itself. A field solve of the same capacitor would add:
 
 ```json
-"scenarios": [
-  {
-	"name": "Charged",
-	"excitations": [ { "terminal": "Top", "value": 1.0 } ]
-  }
-]
+{
+  "name": "Charged",
+  "excitations": [ { "terminal": "Top", "value": 1.0 } ]
+}
 ```
 
 `Bottom` is omitted and therefore grounded.

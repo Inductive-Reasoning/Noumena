@@ -208,50 +208,40 @@ public:
 		}
 	}
 
+	// One solve per field scenario, and one unit-current solve per terminal
+	// for each coupling scenario, in ascending frequency so all the solves at
+	// one frequency share its factorization.
 	void RunOnCurrentMesh() override {
-		if (config.AnalysisType == AnalysisType::Field) {
-			for (const auto& [name, scenario] : config.Scenarios) {
-				auto operation = Reporter().Start("scenario '" + name + "'");
-				ActivateFrequency(scenario.Frequency);
-				Solve(scenario);
-				const std::vector<RegionLoss> losses = ComputeRegionLosses();
-				ReportRegionLosses(losses);
-				SaveScenario(name, scenario, {}, losses);
-			}
-			return;
-		}
-
-		std::map<double, std::string> frequency_points;
-		for (const auto& [name, scenario] : config.Scenarios) {
-			frequency_points.emplace(scenario.Frequency, name);
-		}
 		coupling_results.clear();
 		const int n = static_cast<int>(conductors.size());
-		for (const auto& [point_frequency, point_name] : frequency_points) {
-			ActivateFrequency(point_frequency);
-			ImpedancePoint point;
-			point.Frequency = point_frequency;
-			point.Resistance.SetSize(n);
-			point.Inductance.SetSize(n);
-			for (int column = 0; column < n; ++column) {
-				Scenario drive;
-				drive.Frequency = point_frequency;
-				drive.Excitations.push_back({ conductors[column].Name, 1.0 });
-				auto operation = Reporter().Start(
-					"scenario '" + point_name + "', terminal '" + conductors[column].Name + "'");
-				Solve(drive);
-				for (int row = 0; row < n; ++row) {
-					// Z = V / I with I = 1 A: a port's solved voltage, or
-					// j omega lambda for a stranded terminal.
-					const std::complex<double> Z = port_of[row] >= 0
-						? port_voltage[port_of[row]]
-						: std::complex<double>(0.0, omega) * FluxLinkage(row);
-					point.Resistance(row, column) = Z.real();
-					point.Inductance(row, column) = Z.imag() / omega;
-				}
-				SaveScenario(point_name, drive, conductors[column].Name);
+		for (const SolveStep& step : PlanSolvesByFrequency()) {
+			auto operation = Reporter().Start(step.Label());
+			ActivateFrequency(step.Drive.Frequency);
+			Solve(step.Drive);
+			if (!step.IsCoupling()) {
+				const std::vector<RegionLoss> losses = ComputeRegionLosses();
+				ReportRegionLosses(losses);
+				SaveScenario(step, losses);
+				continue;
 			}
-			coupling_results.push_back(std::move(point));
+			if (step.Column == 0) {
+				ImpedancePoint point;
+				point.Frequency = step.Drive.Frequency;
+				point.Resistance.SetSize(n);
+				point.Inductance.SetSize(n);
+				coupling_results.push_back(std::move(point));
+			}
+			ImpedancePoint& point = coupling_results.back();
+			for (int row = 0; row < n; ++row) {
+				// Z = V / I with I = 1 A: a port's solved voltage, or
+				// j omega lambda for a stranded terminal.
+				const std::complex<double> Z = port_of[row] >= 0
+					? port_voltage[port_of[row]]
+					: std::complex<double>(0.0, omega) * FluxLinkage(row);
+				point.Resistance(row, step.Column) = Z.real();
+				point.Inductance(row, step.Column) = Z.imag() / omega;
+			}
+			SaveScenario(step);
 		}
 	}
 
@@ -281,7 +271,7 @@ public:
 
 protected:
 	void SaveAnalysisResults() override {
-		if (config.AnalysisType == AnalysisType::CouplingMatrix) {
+		if (config.HasCouplingScenario()) {
 			WriteImpedanceSeries(coupling_results);
 		}
 	}

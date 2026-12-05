@@ -27,7 +27,7 @@ public:
 		: file_(file),
 		  group_(file_.createGroup("/coupling")),
 		  terminal_count_(terminals.size()) {
-		if (!file_.hasAttribute("schema_version")) file_.createAttribute("schema_version", 2);
+		if (!file_.hasAttribute("schema_version")) file_.createAttribute("schema_version", 3);
 		group_.createAttribute("physics_type", physics);
 		group_.createAttribute("geometry_type", geometry);
 		group_.createDataSet("terminal_names", terminals);

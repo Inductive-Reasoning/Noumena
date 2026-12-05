@@ -176,7 +176,7 @@ protected:
 
 	// Print per-region and total dissipation.
 	//
-	// Reported only for field scenarios. Coupling runs drive synthetic unit
+	// Reported only for field scenarios. Coupling scenarios drive unit
 	// currents one terminal at a time, so the loss of any single such column
 	// is not the loss of a physically realized operating point.
 	void ReportRegionLosses(const std::vector<RegionLoss>& losses) const {
@@ -195,7 +195,7 @@ protected:
 	}
 
 	/// Resistance and inductance matrices at one frequency of an MQS
-	/// coupling run.
+	/// coupling scenario.
 	struct ImpedancePoint {
 		double Frequency = 0.0;
 		mfem::DenseMatrix Resistance, Inductance;

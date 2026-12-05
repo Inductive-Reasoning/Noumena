@@ -23,8 +23,6 @@
 class MagnetostaticSolver : public MagneticSolver
 {
 private:
-	enum class ImprintMode { Field, CouplingPerturbation };
-
 	// Resources (order of declaration = order of destruction)
 	std::unique_ptr<mfem::GridFunction> A; // A_phi (axisym) or A_z (planar scalar)
 
@@ -211,13 +209,16 @@ public:
 		return peak;
 	}
 
-	void ImprintScenario(const Scenario& sc, ImprintMode mode) {
+	// A coupling column is the response to its terminal alone, so it leaves
+	// out the boundary data a field scenario imprints.
+	void ImprintScenario(const Scenario& sc) {
+		const bool background = sc.AnalysisType == AnalysisType::Field;
 		*A = 0.0; // Reset solution for new scenario
 
 		// Re-apply non-zero essential BC values on this mesh's A.
 		// ess_tdof values are lifted into the RHS by FormLinearSystem at solve time,
 		// so they must be set AFTER the *A = 0.0 reset, every scenario.
-		if (mode == ImprintMode::Field) {
+		if (background) {
 			ForEachNonzeroDirichlet([&](mfem::Array<int>& marker, double value) {
 				mfem::ConstantCoefficient c(value);
 				A->ProjectBdrCoefficient(c, marker);
@@ -237,49 +238,43 @@ public:
 			const double I = ExcitationFor(sc, term_name).real();
 			if (I != 0.0) { b->Add(I / source.conductance, source.load); }
 		}
-		if (mode == ImprintMode::Field) {
+		if (background) {
 			*b += neumann_rhs;
 		}
 	}
 
 	// Solve + save on the CURRENT mesh/operators. Both analysis types flow through
-	// ONE imprint -> solve -> save loop over BuildSolveScenarios() (prescribed
-	// scenarios for Field; synthetic per-terminal unit-current drives for
-	// CouplingMatrix). Shared output policy controls field serialization and each
-	// AMR pass replaces the previous mesh's results.
+	// ONE imprint -> solve -> save loop over PlanSolves() (prescribed field
+	// scenarios; per-terminal unit-current drives for coupling scenarios).
+	// Shared output policy controls field serialization and each AMR pass
+	// replaces the previous mesh's results.
 	void RunOnCurrentMesh() override
 	{
-		if (config.AnalysisType == AnalysisType::CouplingMatrix) {
-			L = std::make_unique<mfem::DenseMatrix>(config.Terminals.size());
-			// CouplingMatrix synthesizes a unit-current scenario per terminal, so
-			// every terminal must be current-driven for the drive to be meaningful.
+		if (config.HasCouplingScenario()) {
+			// A coupling scenario drives each terminal by a unit current, so
+			// every terminal must be current-driven for the drive to mean that.
 			for (const auto& [term_name, term] : config.Terminals) {
 				MFEM_VERIFY(term.DriveQuantity == Quantity::Current,
-					"CouplingMatrix terminal '" + term_name +
+					"Coupling terminal '" + term_name +
 					"' must be a Current terminal for the magnetostatic solver.");
-
 			}
 		}
 
-		for (const auto& [sc_name, sc] : BuildSolveScenarios()) {
-			auto operation = Reporter().Start("scenario '" + sc_name + "'");
-			ImprintScenario(sc,
-				config.AnalysisType == AnalysisType::CouplingMatrix
-					? ImprintMode::CouplingPerturbation
-					: ImprintMode::Field);
+		for (const SolveStep& step : PlanSolves()) {
+			auto operation = Reporter().Start(step.Label());
+			if (step.Column == 0) {
+				L = std::make_unique<mfem::DenseMatrix>(config.Terminals.size());
+			}
+			ImprintScenario(step.Drive);
 			SolveSystem();
 			AccumulateScenarioError();
-			SaveScenario(sc_name, sc, config.AnalysisType == AnalysisType::CouplingMatrix
-				? sc.Excitations.front().TerminalName : "");
-			if (config.AnalysisType == AnalysisType::CouplingMatrix) {
-				// Each scenario is a unit-current drive on one terminal, so the
-				// solution's flux linkage / inductance is the corresponding column
-				// of the coupling matrix.
-				const int col = std::distance(config.Terminals.begin(),
-					config.Terminals.find(sc.Excitations[0].TerminalName));
+			SaveScenario(step);
+			if (step.IsCoupling()) {
+				// A unit-current drive on one terminal: the flux linkages of
+				// its solution are that terminal's column of the matrix.
 				for (int row = 0; row < L->Height(); ++row) {
 					const std::string& row_term = std::next(config.Terminals.begin(), row)->first;
-					(*L)(row, col) = ComputeFluxLinkage(row_term);
+					(*L)(row, step.Column) = ComputeFluxLinkage(row_term);
 				}
 			}
 		}
@@ -339,7 +334,7 @@ public:
 
 	void SaveAnalysisResults() override
 	{
-		if (config.AnalysisType == AnalysisType::CouplingMatrix) {
+		if (config.HasCouplingScenario()) {
 			WriteCouplingMatrix();
 		}
 	}

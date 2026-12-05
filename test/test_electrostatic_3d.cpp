@@ -57,7 +57,7 @@ json TwoSphereConfig(int order, const std::string& linear_solver, const json& fa
 	return json{
 		{"simulation", {
 			{"physics_type", "electrostatics"}, {"mesh", TwoSphereMesh()}, {"order", order},
-			{"geometry_type", "3d"}, {"analysis_type", "coupling_matrix"},
+			{"geometry_type", "3d"},
 			{"linear_solver", linear_solver}, {"solver_tolerance", 1e-12},
 			{"solver_max_iter", 1000}, {"solver_print_level", 0}
 		}},
@@ -72,7 +72,7 @@ json TwoSphereConfig(int order, const std::string& linear_solver, const json& fa
 			{{"name", "A"}, {"quantity", "voltage"}, {"entity_group", "SphereA"}},
 			{{"name", "B"}, {"quantity", "voltage"}, {"entity_group", "SphereB"}}})},
 		{"boundary_conditions", json::array({far_field})},
-		{"scenarios", json::array()}
+		{"scenarios", json::array({{{"name", "coupling"}, {"analysis_type", "coupling_matrix"}}})}
 	};
 }
 

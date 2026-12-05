@@ -60,7 +60,7 @@ json FrequencyScenarios(const std::vector<double>& frequencies) {
 	json scenarios = json::array();
 	for (double f : frequencies) {
 		scenarios.push_back({{"name", std::to_string(f) + " Hz"}, {"frequency", f},
-							 {"excitations", json::array()}});
+							 {"analysis_type", "coupling_matrix"}});
 	}
 	return scenarios;
 }
@@ -128,11 +128,11 @@ double Apply(Path path, AnnulusSpec& spec) {
 // Unit cube with a square bar (attribute 2, 0.25 < x, y < 0.75, sigma) from
 // the bottom wall (z = 0, attribute 1) to the top (z = 1, attribute 6), all
 // walls n x A = 0.
-json MakeBarConfig(double sigma, const std::string& analysis) {
+json MakeBarConfig(double sigma) {
 	return json{
 		{"simulation", {
 			{"physics_type", "magnetoquasistatics"}, {"mesh", "unused.mesh"}, {"order", 2},
-			{"geometry_type", "3d"}, {"analysis_type", analysis}, {"linear_solver", "direct"}
+			{"geometry_type", "3d"}, {"linear_solver", "direct"}
 		}},
 		{"entity_groups", json::array({
 			{{"name", "Air"}, {"dim", 3}, {"attribute_ids", {1}}},
@@ -258,7 +258,7 @@ TEST_CASE("3D MQS electrode bar: DC resistance and power balance",
 	mfem::Mesh mesh = MakeBarMesh(4);
 
 	{
-		json config = MakeBarConfig(sigma, "coupling_matrix");
+		json config = MakeBarConfig(sigma);
 		// omega mu sigma a^2 = 2e-4: the eddy correction to R is ~1e-8.
 		config["scenarios"] = FrequencyScenarios({ 1e-5 });
 		mfem::Mesh copy(mesh);
@@ -267,7 +267,7 @@ TEST_CASE("3D MQS electrode bar: DC resistance and power balance",
 		REQUIRE(z.R[0][0][0] == Catch::Approx(1.0 / (sigma * 0.25)).epsilon(1e-7));
 	}
 
-	json config = MakeBarConfig(sigma, "field");
+	json config = MakeBarConfig(sigma);
 	config["scenarios"] = json::array({{{"name", "AC"}, {"frequency", 1000.0},
 		{"excitations", json::array({{{"terminal", "Bar"}, {"value", 2.0}}})}}});
 	MagnetoquasistaticSolver3D solver(mesh, DecodeConfig(config, "bar_field.h5"));
@@ -298,7 +298,7 @@ TEST_CASE("3D MQS electrode bar: DC resistance and power balance",
 TEST_CASE("3D MQS routing, exports and rejections", "[solvers][mqs][3d]") {
 	using Catch::Matchers::ContainsSubstring;
 	mfem::Mesh mesh = MakeBarMesh(4);
-	json config = MakeBarConfig(1e6, "field");
+	json config = MakeBarConfig(1e6);
 	config["scenarios"] = json::array({{{"name", "AC"}, {"frequency", 50.0},
 		{"excitations", json::array({{{"terminal", "Bar"}, {"value", 1.0}}})}}});
 
@@ -385,7 +385,7 @@ TEST_CASE("Stranded conductors carry no eddy currents", "[solvers][mqs][3d][2d][
 	}
 
 	SECTION("3d") {
-		json config = MakeBarConfig(1e7, "field");
+		json config = MakeBarConfig(1e7);
 		config["terminals"][0]["conductor_type"] = "stranded";
 		config["scenarios"] = json::array({{{"name", "AC"}, {"frequency", 1000.0},
 			{"excitations", json::array({{{"terminal", "Bar"}, {"value", 1.0}}})}}});

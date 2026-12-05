@@ -87,7 +87,6 @@ Output is off by default and enabled per format in a top-level `output` block:
 {
   "output": {
   "directory": "results",
-  "export_fields_for_coupling_matrix": false,
   "paraview": {},
   "gmsh": {},
   "hdf5": {"file": "results.h5"}
@@ -103,8 +102,8 @@ Output is off by default and enabled per format in a top-level `output` block:
 - `hdf5` writes one archive with the mesh, scenario fields, and coupling matrices.
 - Format destinations resolve beneath `output.directory`, which defaults to
   `results` beside the config file. Absolute destinations are preserved.
-- Coupling fields require `export_fields_for_coupling_matrix: true`; otherwise coupling analyses
-  write only the HDF5 mesh/matrices and console tables.
+- A coupling scenario exports fields only with `"export_fields": true`; otherwise it
+  writes only the HDF5 mesh/matrices and console tables.
 
 `simple_capacitor` enables ParaView; `two_loops` enables Gmsh, HDF5, and coupling
 fields. Other configs require adding format objects to write files.
@@ -165,9 +164,10 @@ L = mu_0 * a * (ln(8a / r_eq) - 2)
 
 For the shipped geometry (`a = 0.1 m`, `w = 0.002 m`) this gives `r_eq = 8.94e-4 m` and
 `L = 6.028e-07 H`. Neither example config computes an inductance by default — both run
-`analysis_type: "field"`. To get the matrix, set `"analysis_type": "coupling_matrix"`
-and add `"output": {"hdf5": {"file": "inductance.h5"}}`. Use separate output roots
-or filenames for the two runs to retain both archives.
+field scenarios. To get the matrix, add a scenario
+`{"name": "L", "analysis_type": "coupling_matrix"}` (with the scenario's `frequency`
+for the MQS config) and `"output": {"hdf5": {"file": "inductance.h5"}}`. Use separate
+output roots or filenames for the two runs to retain both archives.
 Read `/coupling/Inductance/values`; MQS indexes its matrix series by the shared
 `/coupling/frequency_hz` array. See [the HDF5 schema](../docs/coupling_hdf5.md).
 
@@ -274,7 +274,7 @@ the config up front and reports unknown or mismatched fields by JSON path.
 **"Unknown element type"** — regenerate with `-format msh2`.
 
 **No output files**: add format objects under the top-level `output` block.
-For coupling visualization also set `output.export_fields_for_coupling_matrix` to `true`.
+For coupling visualization also set the coupling scenario's `export_fields` to `true`.
 
 **Results look wrong** — check mesh quality in Gmsh, verify material attributes match the
 mesh physical groups, confirm the boundary conditions, and refine the mesh if the solution

@@ -212,12 +212,13 @@ Use `"scale": "linear"` for uniform spacing. Both endpoints are included;
 expanded frequency point, and output scenario names include the point and
 frequency.
 
-For a coupling-matrix sweep, set `"analysis_type": "coupling_matrix"` and
-provide one or more frequency scenarios. Terminal excitations in those
-scenarios are ignored because the solver synthesizes each unit-current column;
-each unique frequency contributes a resistance and inductance matrix to the
-archive enabled by `output.hdf5`. Coupling fields are omitted unless
-`output.export_fields_for_coupling_matrix` is true. See [the HDF5 schema](../../docs/coupling_hdf5.md)
+For a coupling-matrix sweep, add a scenario with
+`"analysis_type": "coupling_matrix"` and a frequency or sweep, and no
+excitations: the solver drives each terminal by a unit current itself. Each
+of its frequencies contributes a resistance and inductance matrix to the
+archive enabled by `output.hdf5`, and it can sit beside the field scenarios
+above in the same run. Its fields are omitted unless it sets
+`"export_fields": true`. See [the HDF5 schema](../../docs/coupling_hdf5.md)
 for the shared frequency axis and quantity groups.
 
 **Expected trends** (for this fixed source current):
