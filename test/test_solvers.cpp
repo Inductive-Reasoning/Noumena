@@ -3052,7 +3052,7 @@ TEST_CASE("Magnetoquasistatic loop inductance matches the analytic ring value at
          {"conductor_type", "massive"}, {"entity_group", "LoopDomain"}}
     });
     config["scenarios"] = json::array({
-        {{"name", "loop"}, {"frequency", 0.1}, {"excitations", json::array()}}
+        {{"name", "loop"}, {"frequency", 0.1}, {"analysis_type", "coupling_matrix"}}
     });
 
     mfem::Mesh mesh(mesh_file.c_str(), 1, 1);
