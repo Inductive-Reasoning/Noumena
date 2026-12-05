@@ -22,7 +22,7 @@ inline std::vector<double> ScenarioFrequencies(const nlohmann::json& frequency) 
 	const int points = frequency.at("points").get<int>();
 	std::vector<double> frequencies;
 	for (int i = 0; i < points; ++i) {
-		if (points == 1) {
+		if (i == 0) {
 			frequencies.push_back(start);
 		}
 		else if (i == points - 1) {
